@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>DeskTranslate</title>
+  <style>
+    body {
+      width: 280px;
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans CJK SC", sans-serif;
+      background: #1e1f26;
+      color: #eaecef;
+      font-size: 13px;
+    }
+    h1 {
+      margin: 0 0 10px 0;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: #3b82f6;
+      color: #fff;
+      font-size: 11px;
+    }
+    .status {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #262833;
+      border: 1px solid #353846;
+      margin-bottom: 12px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .ok { color: #34d399; }
+    .err { color: #f87171; }
+    label {
+      display: block;
+      font-size: 12px;
+      color: #9ca3af;
+      margin-bottom: 4px;
+    }
+    .row {
+      display: flex;
+      gap: 6px;
+    }
+    input {
+      flex: 1;
+      background: #262833;
+      color: #eaecef;
+      border: 1px solid #414558;
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+    }
+    button {
+      background: #3b82f6;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 5px 12px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover { background: #2563eb; }
+    .hint {
+      margin-top: 10px;
+      color: #8e95a8;
+      font-size: 11px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <h1><span class="badge">译</span> DeskTranslate</h1>
+  <div id="status" class="status">正在检测桌面端连接...</div>
+  <label for="port">桌面端本地端口</label>
+  <div class="row">
+    <input id="port" type="number" min="1024" max="65535" value="19876">
+    <button id="save">保存并检测</button>
+  </div>
+  <div class="hint">
+    使用方法：在任意网页选中单词或句子，点击鼠标右键 → 选择「使用 DeskTranslate 翻译」。
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "DeskTranslate 右键翻译助手",
+  "version": "1.2.0",
+  "description": "选中网页文字后右键选择「使用 DeskTranslate 翻译」，调用本地桌面端弹窗显示翻译结果与音标发音。",
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "permissions": [
+    "contextMenus",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "DeskTranslate 桌面翻译助手",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  }
+}
