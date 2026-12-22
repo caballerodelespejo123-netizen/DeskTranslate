@@ -77,6 +77,27 @@ class TestBaseHelpers(unittest.TestCase):
         self.assertTrue(is_unconv)
         self.assertEqual(hint, "egy")
 
+        # Newly added ancient scripts: Tangut, Old Turkic, Phoenician, Ogham, Coptic,
+        # Phags-pa, Sogdian, Brahmi, Siddham, Ge'ez, Nabataean, Etruscan, Linear A
+        for sample, expected_code in (
+            ("𗀀", "txg"),
+            ("𐰀", "otk"),
+            ("𐤀", "phn"),
+            ("ᚁ", "sga"),
+            ("Ⲁ", "cop"),
+            ("ꡀ", "xng"),
+            ("𐼀", "sog"),
+            ("𑀅", "pra"),
+            ("𑖀", "sa-sidd"),
+            ("ሀ", "gez"),
+            ("𐢀", "arc-nbat"),
+            ("𐌀", "ett"),
+            ("𐘀", "lab"),
+        ):
+            flag, _, code = detect_unconventional_or_ancient(sample, "auto")
+            self.assertTrue(flag, f"Expected ancient detection for {sample}")
+            self.assertEqual(code, expected_code)
+
         is_unconv, _, hint = detect_unconventional_or_ancient("xōchitl", "nah")
         self.assertTrue(is_unconv)
         self.assertEqual(hint, "nah")

@@ -144,7 +144,11 @@ class TranslationManager:
 
         effective_source_for_provider = source_lang
         if active_provider_id in ("google", "bing", "mymemory") and source_lang in (
-            "lzh", "grc", "ang", "non", "egy", "akk", "nah"
+            "lzh", "txg", "zkt", "mnc", "xng", "otk", "sog", "oui", "xto",
+            "vi-nom", "kaw", "ett", "grc", "gmy", "lab", "pi", "pra", "xkh",
+            "sa-sidd", "ae", "egy", "cop", "gez", "xmr", "sux", "akk", "aii",
+            "elx", "peo", "hit", "uga", "phn", "hbo", "syc", "arc-nbat", "xsa",
+            "ang", "enm", "fro", "gmh", "non", "got", "cu", "sga", "myn", "nah",
         ):
             effective_source_for_provider = "auto"
 

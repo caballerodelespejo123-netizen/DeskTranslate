@@ -40,13 +40,52 @@ SUPPORTED_LANGUAGES = [
     ("haw", "夏威夷语 (ʻŌlelo Hawaiʻi)"),
     # Ancient languages & scripts
     ("lzh", "古汉语 / 文言文 (Classical Chinese)"),
+    ("txg", "西夏文 (Tangut)"),
+    ("zkt", "契丹小字 (Khitan Small Script)"),
+    ("mnc", "满文 / 女真语系 (Manchu)"),
+    ("xng", "八思巴文 (Phags-pa)"),
+    ("otk", "古突厥文 / 鄂尔浑文 (Old Turkic)"),
+    ("sog", "粟特语 (Sogdian)"),
+    ("oui", "回鹘文 (Old Uyghur)"),
+    ("xto", "吐火罗语 (Tocharian)"),
+    ("vi-nom", "越南喃字 (Chữ Nôm)"),
+    ("kaw", "卡维文 / 古爪哇语 (Kawi)"),
     ("la", "拉丁语 (Latina)"),
+    ("ett", "伊特鲁里亚语 (Etruscan)"),
     ("grc", "古希腊语 (Ἀρχαία Ἑλληνική)"),
+    ("gmy", "线形文字B / 迈锡尼希腊语 (Linear B)"),
+    ("lab", "线形文字A / 米诺斯古文字 (Linear A)"),
     ("sa", "梵语 (संस्कृतम्)"),
-    ("ang", "古英语 (Old English)"),
-    ("non", "古诺尔斯语 (Old Norse)"),
+    ("pi", "巴利语 (Pāli)"),
+    ("pra", "婆罗米文 / 普拉克里特语 (Brahmi)"),
+    ("xkh", "佉卢文 / 犍陀罗语 (Kharoshthi)"),
+    ("sa-sidd", "悉昙文 (Siddham)"),
+    ("ae", "阿维斯陀语 (Avestan)"),
     ("egy", "古埃及语 / 圣书体 (Egyptian)"),
-    ("akk", "阿卡德语 / 楔形文字 (Akkadian)"),
+    ("cop", "科普特语 (Coptic)"),
+    ("gez", "吉兹语 / 古埃塞俄比亚语 (Ge'ez)"),
+    ("xmr", "麦罗埃文 / 古努比亚语 (Meroitic)"),
+    ("sux", "苏美尔语 / 楔形文字 (Sumerian)"),
+    ("akk", "阿卡德语 / 古亚述-巴比伦楔形文字 (Akkadian / Ancient Assyrian)"),
+    ("aii", "亚述语 / 亚述新阿拉姆语 (Assyrian Neo-Aramaic)"),
+    ("elx", "埃兰语 (Elamite)"),
+    ("peo", "古波斯语 / 楔形文字 (Old Persian)"),
+    ("hit", "赫梯语 (Hittite)"),
+    ("uga", "乌加里特语 (Ugaritic)"),
+    ("phn", "腓尼基语 (Phoenician)"),
+    ("hbo", "古希伯来语 (Biblical Hebrew)"),
+    ("syc", "古典叙利亚语 / 阿拉姆语 (Syriac / Aramaic)"),
+    ("arc-nbat", "纳巴泰文 (Nabataean)"),
+    ("xsa", "古南阿拉伯文 / 示巴语 (Old South Arabian)"),
+    ("ang", "古英语 (Old English)"),
+    ("enm", "中古英语 (Middle English)"),
+    ("fro", "古法语 (Old French)"),
+    ("gmh", "中古高地德语 (Middle High German)"),
+    ("non", "古诺尔斯语 / 卢恩文字 (Old Norse / Runic)"),
+    ("got", "哥特语 (Gothic)"),
+    ("cu", "古教会斯拉夫语 / 格拉哥里文 (Old Church Slavonic)"),
+    ("sga", "古爱尔兰语 / 欧甘文字 (Old Irish / Ogham)"),
+    ("myn", "古典玛雅语 (Classic Mayan)"),
 ]
 
 TARGET_LANGUAGES = [
@@ -65,8 +104,17 @@ TARGET_LANGUAGES = [
     ("lzh", "古汉语 / 文言文"),
 ]
 
-ANCIENT_LANG_CODES = frozenset({"lzh", "la", "grc", "sa", "ang", "non", "egy", "akk", "och"})
-MINORITY_LANG_CODES = frozenset({"qu", "nah", "bo", "mn", "eu", "ga", "cy", "mi", "haw"})
+ANCIENT_LANG_CODES = frozenset(
+    {
+        "lzh", "och", "txg", "zkt", "mnc", "xng", "otk", "sog", "oui", "xto",
+        "vi-nom", "kaw",
+        "la", "ett", "grc", "gmy", "lab", "sa", "pi", "pra", "xkh", "sa-sidd", "ae",
+        "egy", "cop", "gez", "xmr", "sux", "akk", "elx", "peo", "hit", "uga",
+        "phn", "hbo", "syc", "arc-nbat", "xsa",
+        "ang", "enm", "fro", "gmh", "non", "got", "cu", "sga", "myn",
+    }
+)
+MINORITY_LANG_CODES = frozenset({"qu", "nah", "bo", "mn", "eu", "ga", "cy", "mi", "haw", "aii"})
 
 
 @dataclass

@@ -25,14 +25,42 @@ _SENTENCE_PUNCT_RE = re.compile(r"[.?!。？！,，;；:：()（）\[\]【】\"'
 
 # Ancient script Unicode ranges
 _ANCIENT_SCRIPT_RANGES: list[tuple[int, int, str, str]] = [
+    # East, Central & South/Southeast Asia ancient scripts
+    (0x17000, 0x187FF, "txg", "西夏文 (Tangut)"),
+    (0x18800, 0x18AFF, "txg", "西夏文部首 (Tangut Components)"),
+    (0x18B00, 0x18CFF, "zkt", "契丹小字 (Khitan Small Script)"),
+    (0xA840, 0xA87F, "xng", "八思巴文 (Phags-pa)"),
+    (0x10C00, 0x10C4F, "otk", "古突厥文 / 鄂尔浑文 (Old Turkic)"),
+    (0x10F00, 0x10F6F, "sog", "粟特文 (Sogdian)"),
+    (0x10F70, 0x10FAF, "oui", "回鹘文 (Old Uyghur)"),
+    (0x11000, 0x1107F, "pra", "婆罗米文 (Brahmi)"),
+    (0x10A00, 0x10A5F, "xkh", "佉卢文 (Kharoshthi)"),
+    (0x11580, 0x115FF, "sa-sidd", "悉昙文 (Siddham)"),
+    (0x11F00, 0x11F5F, "kaw", "卡维文 (Kawi)"),
+    (0x20000, 0x323AF, "lzh", "古汉字 / 喃字 / 生僻古字 (Ancient CJK / Chữ Nôm)"),
+    # Near East & Ancient Africa scripts
     (0x13000, 0x1342F, "egy", "古埃及圣书体 (Egyptian Hieroglyphs)"),
-    (0x12000, 0x123FF, "akk", "楔形文字 (Cuneiform)"),
+    (0x2C80, 0x2CFF, "cop", "科普特文 (Coptic)"),
+    (0x1200, 0x137F, "gez", "吉兹字母 / 古埃塞俄比亚文 (Ge'ez)"),
+    (0x10980, 0x109FF, "xmr", "麦罗埃文 (Meroitic)"),
+    (0x12000, 0x1247F, "akk", "楔形文字 (Cuneiform / Sumerian / Akkadian / Elamite)"),
+    (0x103A0, 0x103DF, "peo", "古波斯楔形文字 (Old Persian)"),
+    (0x10380, 0x1039F, "uga", "乌加里特字母 (Ugaritic)"),
+    (0x10900, 0x1091F, "phn", "腓尼基字母 (Phoenician)"),
+    (0x10880, 0x108AF, "arc-nbat", "纳巴泰文 (Nabataean)"),
+    (0x10A60, 0x10A7F, "xsa", "古南阿拉伯文 (Old South Arabian)"),
+    (0x10840, 0x1085F, "syc", "帝国阿拉姆文 (Imperial Aramaic)"),
+    (0x0700, 0x074F, "syc", "古典叙利亚文 / 亚述新阿拉姆文 (Syriac)"),
+    (0x10B00, 0x10B3F, "ae", "阿维斯陀文 (Avestan)"),
+    # Mediterranean & European ancient scripts
     (0x10000, 0x1007F, "gmy", "线形文字B (Linear B)"),
+    (0x10600, 0x1077F, "lab", "线形文字A (Linear A)"),
+    (0x1F00, 0x1FFF, "grc", "古希腊语多调正字法 (Ancient Greek)"),
+    (0x10300, 0x1032F, "ett", "伊特鲁里亚 / 古意大利字母 (Old Italic / Etruscan)"),
     (0x16A0, 0x16FF, "non", "卢恩古文字 (Runic)"),
     (0x10330, 0x1034F, "got", "哥特古文字 (Gothic)"),
-    (0x10300, 0x1032F, "ett", "古意大利字母 (Old Italic)"),
-    (0x1F00, 0x1FFF, "grc", "古希腊语多调正字法 (Ancient Greek)"),
-    (0x20000, 0x323AF, "lzh", "古汉字 / 生僻古字 (Ancient CJK)"),
+    (0x2C00, 0x2C5F, "cu", "格拉哥里字母 / 古教会斯拉夫语 (Glagolitic)"),
+    (0x1680, 0x169F, "sga", "欧甘古文字 / 古爱尔兰语 (Ogham)"),
 ]
 
 # Classical Chinese heuristic patterns
