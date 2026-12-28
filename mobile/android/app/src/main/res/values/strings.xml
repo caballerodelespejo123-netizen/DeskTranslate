@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">DeskTranslate</string>
+    <string name="title_activity_main">DeskTranslate</string>
+    <string name="package_name">com.desktranslate.app</string>
+    <string name="custom_url_scheme">com.desktranslate.app</string>
+</resources>

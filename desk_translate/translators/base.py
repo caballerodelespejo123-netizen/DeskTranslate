@@ -11,8 +11,8 @@ from ..config import ANCIENT_LANG_CODES, MINORITY_LANG_CODES
 
 
 _EN_WORD_RE = re.compile(r"^[A-Za-z]+(?:[-'][A-Za-z]+)*$")
-_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
-_CJK_WORD_RE = re.compile(r"^[\u4e00-\u9fff\U00020000-\U000323af]{1,4}$")
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
+_CJK_WORD_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]{1,4}$")
 _JA_KANA_RE = re.compile(r"[\u3040-\u30ff]")
 _KO_HANGUL_RE = re.compile(r"[\uac00-\ud7af]")
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
@@ -76,12 +76,14 @@ _MODERN_ZH_MARKERS = set("的了吗呢吧啊哦嘛着过这那把被给很真太
 
 @dataclass
 class WordEntry:
-    """Dictionary entry grouped by part of speech."""
+    """Dictionary entry grouped by part of speech with explicit source attribution."""
 
     part_of_speech: str = ""
     definitions: list[str] = field(default_factory=list)
     examples: list[str] = field(default_factory=list)
     synonyms: list[str] = field(default_factory=list)
+    source: str = ""
+    source_url: str = ""
 
 
 @dataclass
@@ -99,6 +101,7 @@ class TranslationResult:
     phonetic: str = ""
     phonetics_list: list[tuple[str, str]] = field(default_factory=list)
     reading_guide: str = ""
+    reading_guide_source: str = ""
     cultural_notes: str = ""
     audio_url: str = ""
     audio_urls: list[tuple[str, str]] = field(default_factory=list)
@@ -143,6 +146,12 @@ def is_english_word(text: str) -> bool:
     """Return True if text is a single ASCII English word."""
     cleaned = text.strip()
     return bool(_EN_WORD_RE.match(cleaned) and len(cleaned) <= 40)
+
+
+def is_hanzi_word(text: str) -> bool:
+    """Return True if text consists purely of 1-4 Hanzi characters (CJK Ideographs)."""
+    cleaned = text.strip()
+    return bool(_CJK_WORD_RE.match(cleaned))
 
 
 def is_classical_chinese(text: str) -> bool:

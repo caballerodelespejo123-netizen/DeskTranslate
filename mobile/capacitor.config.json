@@ -1,0 +1,13 @@
+{
+  "appId": "com.desktranslate.app",
+  "appName": "DeskTranslate",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

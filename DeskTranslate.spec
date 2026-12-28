@@ -1,9 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for building DeskTranslate.exe on Windows 11."""
+"""Cross-platform PyInstaller spec for building DeskTranslate on Windows 11 & Linux."""
 
+import sys
 from pathlib import Path
 
 project_root = Path(SPECPATH)
+icon_file = project_root / "assets" / ("icon.ico" if sys.platform == "win32" else "icon.png")
 
 a = Analysis(
     [str(project_root / "main.py")],
@@ -14,6 +16,8 @@ a = Analysis(
     ],
     hiddenimports=[
         "PyQt5.sip",
+        "sqlite3",
+        "desk_translate.history",
         "desk_translate.translators.google",
         "desk_translate.translators.bing",
         "desk_translate.translators.mymemory",
@@ -52,5 +56,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(project_root / "assets" / "icon.ico"),
+    icon=str(icon_file),
 )

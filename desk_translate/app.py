@@ -80,6 +80,7 @@ class DeskTranslateApp:
         self.popup.source_lang_changed.connect(self._on_source_lang_changed)
         self.popup.target_lang_changed.connect(self._on_target_lang_changed)
         self.popup.llm_profile_changed.connect(self._on_llm_profile_changed)
+        self.popup.theme_changed.connect(self._on_theme_changed)
 
         self._setup_tray()
         self._setup_clipboard_watcher()
@@ -101,7 +102,7 @@ class DeskTranslateApp:
         sel_act.triggered.connect(self.translate_current_selection)
         menu.addAction(sel_act)
 
-        hist_act = QAction("生词本与翻译历史", menu)
+        hist_act = QAction("查词数据库与生词本", menu)
         hist_act.triggered.connect(self.open_history)
         menu.addAction(hist_act)
 
@@ -284,6 +285,10 @@ class DeskTranslateApp:
         self.config.active_llm_profile_id = profile_id
         self.config.save()
         self.manager.update_config(self.config)
+
+    def _on_theme_changed(self, theme: str) -> None:
+        self.config.theme = theme
+        self.config.save()
 
     def _sync_tray_checks(self) -> None:
         for pid, act in self._provider_actions.items():

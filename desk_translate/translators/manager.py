@@ -1,4 +1,4 @@
-"""Translation manager coordinating providers, multilingual phonetics, and LLM routing."""
+"""Translation manager coordinating providers, Hanzi/multilingual lexicons, phonetics, and LLM routing."""
 
 from __future__ import annotations
 
@@ -8,9 +8,11 @@ from ..config import AppConfig
 from .base import (
     BaseTranslator,
     TranslationResult,
+    WordEntry,
     detect_unconventional_or_ancient,
     guess_source_lang,
     is_english_word,
+    is_hanzi_word,
     is_single_word,
     resolve_target_lang,
 )
@@ -53,8 +55,35 @@ _TTS_SUPPORTED_LANGS = {
 }
 
 
+def _append_unique_entries(
+    target: list[WordEntry],
+    incoming: list[WordEntry],
+    fallback_source: str = "",
+) -> None:
+    seen = {
+        (e.source, e.part_of_speech, tuple(e.definitions))
+        for e in target
+    }
+    for entry in incoming:
+        if not entry.definitions:
+            continue
+        if not entry.source and fallback_source:
+            entry = WordEntry(
+                part_of_speech=entry.part_of_speech,
+                definitions=list(entry.definitions),
+                examples=list(entry.examples),
+                synonyms=list(entry.synonyms),
+                source=fallback_source,
+                source_url=entry.source_url,
+            )
+        key = (entry.source, entry.part_of_speech, tuple(entry.definitions))
+        if key not in seen:
+            target.append(entry)
+            seen.add(key)
+
+
 class TranslationManager:
-    """Manages translation sources, multilingual phonetics, and smart LLM routing."""
+    """Manages translation sources, Hanzi/multilingual dictionaries, phonetics, and LLM routing."""
 
     def __init__(self, config: AppConfig | None = None) -> None:
         self._config = config or AppConfig()
@@ -90,7 +119,8 @@ class TranslationManager:
         if len(text) > 180:
             return None
         code = _TTS_SUPPORTED_LANGS.get(lang_code, "en")
-        return (f"语音朗读 ({code})", f"tts:{code}:{text}")
+        label = "汉语朗读" if code in ("zh-CN", "zh-TW") else f"语音朗读 ({code})"
+        return (label, f"tts:{code}:{text}")
 
     def translate(
         self,
@@ -113,6 +143,7 @@ class TranslationManager:
             )
 
         is_word = is_single_word(cleaned)
+        is_hanzi = is_hanzi_word(cleaned)
         is_unconv, unconv_desc, hint_lang = detect_unconventional_or_ancient(
             cleaned, source_lang
         )
@@ -138,8 +169,21 @@ class TranslationManager:
                 )
 
         provider = self.get_provider(active_provider_id)
-        want_en_dict = enable_word_dict and is_english_word(cleaned) and active_provider_id != "llm"
+        lang_hint = hint_lang if hint_lang != "auto" else guess_source_lang(cleaned)
+        is_zh_word = lang_hint in ("zh-CN", "zh-TW", "zh", "lzh") or (
+            lang_hint == "auto" and is_hanzi
+        )
+
+        is_en_candidate = (
+            is_english_word(cleaned)
+            and source_lang in ("auto", "en")
+            and lang_hint in ("auto", "en")
+        )
+        want_en_dict = enable_word_dict and is_en_candidate and active_provider_id != "llm"
         want_wiktionary = enable_wiktionary and is_word
+        want_zh_wiktionary = enable_wiktionary and is_word and (
+            is_zh_word or effective_target in ("zh-CN", "zh-TW")
+        )
         want_youdao = enable_word_dict and is_word
 
         effective_source_for_provider = source_lang
@@ -152,10 +196,8 @@ class TranslationManager:
         ):
             effective_source_for_provider = "auto"
 
-        lang_hint = hint_lang if hint_lang != "auto" else guess_source_lang(cleaned)
-
         try:
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            with ThreadPoolExecutor(max_workers=5) as pool:
                 trans_future = pool.submit(
                     provider.translate,
                     cleaned,
@@ -173,6 +215,11 @@ class TranslationManager:
                     if want_en_dict
                     else None
                 )
+                zh_wikt_future = (
+                    pool.submit(self._wiktionary.lookup_zh, cleaned, lang_hint, min(timeout, 5))
+                    if want_zh_wiktionary
+                    else None
+                )
                 wikt_future = (
                     pool.submit(self._wiktionary.lookup, cleaned, lang_hint, min(timeout, 5))
                     if want_wiktionary
@@ -181,75 +228,127 @@ class TranslationManager:
 
                 result = trans_future.result()
 
-                # 1. Merge Youdao Dict (fast US/UK IPA, Chinese pinyin, audio & bilingual defs)
-                if youdao_future is not None:
-                    yd = youdao_future.result()
-                    if yd:
-                        existing_vals = {v for _, v in result.phonetics_list}
-                        for lbl, val in yd.phonetics:
-                            if val not in existing_vals:
-                                result.phonetics_list.append((lbl, val))
-                                existing_vals.add(val)
-                        if not result.phonetic and yd.phonetics:
-                            result.phonetic = yd.phonetics[0][1]
-                        existing_urls = {u for _, u in result.audio_urls}
-                        for lbl, url in yd.audio_urls:
-                            if url not in existing_urls:
-                                result.audio_urls.append((lbl, url))
-                                existing_urls.add(url)
-                        if not result.audio_url and yd.audio_urls:
-                            result.audio_url = yd.audio_urls[0][1]
-                        if not result.word_entries and yd.word_entries:
-                            result.word_entries = yd.word_entries
+                yd = youdao_future.result() if youdao_future is not None else None
+                enrichment = en_dict_future.result() if en_dict_future is not None else None
+                zh_wikt = zh_wikt_future.result() if zh_wikt_future is not None else None
+                wikt = wikt_future.result() if wikt_future is not None else None
 
-                # 2. Merge Free Dictionary enrichment (English definitions/examples)
-                if en_dict_future is not None:
-                    enrichment = en_dict_future.result()
-                    if enrichment:
-                        if enrichment.phonetic and not result.phonetic:
-                            result.phonetic = enrichment.phonetic
-                        if enrichment.audio_url and not any(
-                            u == enrichment.audio_url for _, u in result.audio_urls
-                        ):
-                            result.audio_urls.append(("英语词典发音", enrichment.audio_url))
-                            if not result.audio_url:
-                                result.audio_url = enrichment.audio_url
-                        if enrichment.entries:
-                            result.english_entries = enrichment.entries
+                # Collect provider's own dictionary entries (e.g. Google 词典 or LLM)
+                provider_entries = list(result.word_entries)
+                merged_entries: list[WordEntry] = []
 
-                # 3. Merge Wiktionary multilingual IPA & Wikimedia native audio
-                if wikt_future is not None:
-                    wikt = wikt_future.result()
-                    if wikt:
-                        existing_vals = {v for _, v in result.phonetics_list}
-                        for lbl, val in wikt.phonetics:
-                            if val not in existing_vals:
-                                result.phonetics_list.append((lbl, val))
-                                existing_vals.add(val)
-                        if not result.phonetic and wikt.phonetics:
-                            result.phonetic = wikt.phonetics[0][1]
-                        existing_urls = {u for _, u in result.audio_urls}
-                        for lbl, url in wikt.audio_urls:
-                            if url not in existing_urls:
-                                result.audio_urls.append((lbl, url))
-                                existing_urls.add(url)
-                        if not result.audio_url and wikt.audio_urls:
-                            result.audio_url = wikt.audio_urls[0][1]
+                def _is_duplicate_phonetic(lbl: str, val: str) -> bool:
+                    norm = val.replace(" ", "").lower()
+                    for ex_lbl, ex_val in result.phonetics_list:
+                        ex_norm = ex_val.replace(" ", "").lower()
+                        if norm == ex_norm:
+                            return True
+                        # Skip single-reading pinyin if already included in a polyphone list
+                        if lbl == "汉语拼音" and ex_lbl == "汉语拼音":
+                            parts = {p.strip().replace(" ", "").lower() for p in ex_val.split("/")}
+                            if norm in parts:
+                                return True
+                    return False
 
-            # 4. Offline rule-based IPA fallback for regular orthographies
+                def merge_phonetics_and_audio(
+                    phonetics: list[tuple[str, str]],
+                    audios: list[tuple[str, str]],
+                    prefer_primary: bool = False,
+                ) -> None:
+                    for lbl, val in phonetics:
+                        if not _is_duplicate_phonetic(lbl, val):
+                            result.phonetics_list.append((lbl, val))
+                    if phonetics and (prefer_primary or not result.phonetic):
+                        result.phonetic = phonetics[0][1]
+
+                    existing_urls = {u for _, u in result.audio_urls}
+                    for lbl, url in audios:
+                        if url not in existing_urls:
+                            result.audio_urls.append((lbl, url))
+                            existing_urls.add(url)
+                    if audios and not result.audio_url:
+                        result.audio_url = audios[0][1]
+
+                resolved_src_lang = (
+                    source_lang
+                    if source_lang != "auto"
+                    else (result.detected_lang or lang_hint)
+                )
+                is_resolved_en = is_english_word(cleaned) and resolved_src_lang in ("", "auto", "en")
+
+                # 1. Merge Youdao Dict (《现代汉语规范词典》, US/UK IPA, JP/KR/FR/DE lexicons)
+                if yd:
+                    has_hanzi_py = any(lbl == "汉语拼音" for lbl, _ in yd.phonetics)
+                    has_ja_kana = any(lbl == "日语假名" for lbl, _ in yd.phonetics)
+                    merge_phonetics_and_audio(
+                        yd.phonetics,
+                        yd.audio_urls,
+                        prefer_primary=(
+                            active_provider_id != "llm"
+                            and ((is_zh_word and has_hanzi_py) or (resolved_src_lang == "ja" and has_ja_kana))
+                        ),
+                    )
+                    if yd.reading_guide and not result.reading_guide:
+                        result.reading_guide = yd.reading_guide
+                        result.reading_guide_source = yd.reading_guide_source
+
+                # 2. Merge zh.wiktionary (Chinese Hanzi pinyin/zhuyin/IPA + Chinese definitions)
+                if zh_wikt:
+                    has_zh_py = any(lbl == "汉语拼音" for lbl, _ in zh_wikt.phonetics)
+                    already_has_py = any(lbl == "汉语拼音" for lbl, _ in result.phonetics_list)
+                    merge_phonetics_and_audio(
+                        zh_wikt.phonetics,
+                        zh_wikt.audio_urls,
+                        prefer_primary=(
+                            is_zh_word and has_zh_py and active_provider_id != "llm" and not already_has_py
+                        ),
+                    )
+
+                # 3. Merge Free Dictionary enrichment (English definitions/examples — English words only)
+                if enrichment and is_resolved_en:
+                    if enrichment.phonetic and not result.phonetic:
+                        result.phonetic = enrichment.phonetic
+                    if enrichment.audio_url and not any(
+                        u == enrichment.audio_url for _, u in result.audio_urls
+                    ):
+                        result.audio_urls.append(("英语词典发音", enrichment.audio_url))
+                        if not result.audio_url:
+                            result.audio_url = enrichment.audio_url
+                    if enrichment.entries:
+                        result.english_entries = enrichment.entries
+
+                # 4. Merge en.wiktionary multilingual IPA, Wikimedia native audio & definitions
+                if wikt:
+                    merge_phonetics_and_audio(wikt.phonetics, wikt.audio_urls, prefer_primary=False)
+
+                # 5. Assemble multi-source sourced WordEntry list in clear authority order
+                if active_provider_id == "llm":
+                    _append_unique_entries(merged_entries, provider_entries, result.provider_name)
+                if yd and yd.word_entries:
+                    _append_unique_entries(merged_entries, yd.word_entries, "有道词典")
+                if zh_wikt and zh_wikt.entries:
+                    _append_unique_entries(merged_entries, zh_wikt.entries, zh_wikt.source)
+                if active_provider_id != "llm" and provider_entries:
+                    _append_unique_entries(merged_entries, provider_entries, result.provider_name)
+                if wikt and wikt.entries:
+                    if is_resolved_en:
+                        if not result.english_entries:
+                            result.english_entries = wikt.entries
+                    else:
+                        # For non-English words (French/German/Korean/Japanese/rare Hanzi), include Wiktionary definitions
+                        _append_unique_entries(merged_entries, wikt.entries, wikt.source)
+
+                result.word_entries = merged_entries
+
+            # 6. Offline rule-based IPA fallback for regular orthographies
             #    (Latin, Greek, Ancient Greek, German, Korean, Japanese Kana, Quechua, Nahuatl)
-            resolved_src_lang = (
-                source_lang
-                if source_lang != "auto"
-                else (result.detected_lang or lang_hint)
-            )
             if not result.phonetic and not result.phonetics_list:
                 est = estimate_offline_ipa(cleaned, resolved_src_lang)
                 if est:
                     result.phonetic = est[1]
                     result.phonetics_list.append(est)
 
-            # 5. Always attach playable TTS fallback (Youdao Voice -> Google TTS -> spd-say)
+            # 7. Always attach playable TTS fallback (Youdao Voice -> Google TTS -> spd-say)
             tts_entry = self._build_tts_audio_entry(cleaned, resolved_src_lang)
             if tts_entry and not any(u == tts_entry[1] for _, u in result.audio_urls):
                 result.audio_urls.append(tts_entry)

@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#F4F6FA" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>DeskTranslate</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="light">
+  <div class="app-shell">
+    <!-- Top Frost Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">译</span>
+        <span class="brand-title">DeskTranslate</span>
+        <span class="mode-pill" id="mode-pill">翻译</span>
+      </div>
+      <div class="topbar-actions">
+        <select id="provider-select" class="compact-select" aria-label="翻译引擎">
+          <option value="google">Google</option>
+          <option value="mymemory">MyMemory</option>
+          <option value="llm">大模型</option>
+        </select>
+        <div class="theme-pill" role="group" aria-label="主题切换">
+          <button type="button" id="theme-light-btn" class="theme-btn active" title="浅色">☀</button>
+          <button type="button" id="theme-dark-btn" class="theme-btn" title="深色">☾</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Scrollable Viewport -->
+    <main class="main-content">
+      <!-- View 1: Translate Workspace -->
+      <section id="view-translate" class="view active">
+        <div class="lang-row">
+          <select id="source-lang" class="lang-select" aria-label="源语言"></select>
+          <button type="button" id="swap-btn" class="swap-btn" aria-label="互换语言">⇄</button>
+          <select id="target-lang" class="lang-select" aria-label="目标语言"></select>
+        </div>
+
+        <div class="pane-grid">
+          <!-- Source Input Card -->
+          <div class="card pane-card">
+            <textarea
+              id="source-input"
+              class="source-textarea"
+              rows="4"
+              maxlength="5000"
+              placeholder="输入或粘贴汉字、单词、句子或古文字..."
+            ></textarea>
+            <div class="card-toolbar">
+              <div class="toolbar-left">
+                <button type="button" id="clear-btn" class="btn secondary">清空</button>
+                <button type="button" id="translate-btn" class="btn primary">翻译</button>
+              </div>
+              <span id="char-count" class="char-count">0 / 5000</span>
+            </div>
+          </div>
+
+          <!-- Translation Result Card -->
+          <div class="card pane-card">
+            <div id="result-box" class="result-box">
+              <p class="placeholder">翻译结果、汉字拼音、多语种音标与朗读将显示在这里。</p>
+            </div>
+            <div class="card-toolbar">
+              <div class="toolbar-left">
+                <button type="button" id="copy-btn" class="btn secondary">复制译文</button>
+                <button type="button" id="star-btn" class="btn icon-btn" title="收藏到生词本">☆</button>
+              </div>
+              <span id="status-chip" class="status-chip">就绪</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Dictionary & Definitions Card (LexiTranslate Style) -->
+        <div id="dict-card" class="card dict-card hidden">
+          <div class="dict-card-head">
+            <span id="dict-card-title">词典释义与来源 · Dictionary & Definitions</span>
+          </div>
+          <div id="dict-box" class="dict-box"></div>
+        </div>
+      </section>
+
+      <!-- View 2: Local Vocabulary / History Database -->
+      <section id="view-db" class="view">
+        <div class="db-tabs">
+          <button type="button" class="db-tab active" data-tab="all">◷ 全部记录</button>
+          <button type="button" class="db-tab" data-tab="words">≡ 仅看词汇</button>
+          <button type="button" class="db-tab" data-tab="starred">★ 生词本</button>
+        </div>
+
+        <div class="db-filters">
+          <input id="db-search" type="search" class="search-input" placeholder="搜索原文、译文、拼音/音标、释义或来源..." />
+          <select id="db-lang-filter" class="compact-select">
+            <option value="all">全部语言</option>
+          </select>
+        </div>
+
+        <div class="db-select-bar">
+          <div class="toolbar-left wrap">
+            <button type="button" id="sel-all-btn" class="btn sm secondary">全选</button>
+            <button type="button" id="sel-none-btn" class="btn sm secondary">取消</button>
+            <button type="button" id="sel-inv-btn" class="btn sm secondary">反选</button>
+            <button type="button" id="sel-unstarred-btn" class="btn sm secondary">勾选未收藏</button>
+          </div>
+          <span id="sel-count" class="sel-count">已勾选 0 项</span>
+        </div>
+
+        <div id="db-list" class="db-list"></div>
+
+        <div class="card db-actions-card">
+          <div class="db-action-row">
+            <button type="button" id="del-checked-btn" class="btn danger">清理已勾选 (0)</button>
+            <button type="button" id="clear-unstarred-btn" class="btn secondary">清理未收藏</button>
+            <button type="button" id="clear-all-btn" class="btn secondary">清空词库</button>
+          </div>
+          <div class="db-action-row">
+            <button type="button" id="export-md-btn" class="btn primary">导出 Markdown</button>
+            <button type="button" id="export-csv-btn" class="btn secondary">导出 CSV</button>
+            <button type="button" id="export-json-btn" class="btn secondary">导出 JSON</button>
+          </div>
+          <div id="db-stats" class="db-stats">本地词库 · 共 0 条</div>
+        </div>
+      </section>
+
+      <!-- View 3: Settings -->
+      <section id="view-settings" class="view">
+        <div class="card settings-card">
+          <h3>大模型翻译设置 (OpenAI 兼容接口)</h3>
+          <p class="settings-desc">支持 DeepSeek、OpenAI、Gemini、通义千问、智谱 GLM 或自建代理，配置后可选择「大模型」引擎。</p>
+          <label class="field">
+            <span>API Base URL</span>
+            <input id="llm-url" type="url" placeholder="https://api.deepseek.com/v1" />
+          </label>
+          <label class="field">
+            <span>模型名称 (Model)</span>
+            <input id="llm-model" type="text" placeholder="deepseek-chat" />
+          </label>
+          <label class="field">
+            <span>API Key（仅保存在本机）</span>
+            <input id="llm-key" type="password" placeholder="sk-..." />
+          </label>
+          <div class="settings-actions">
+            <button type="button" id="save-settings-btn" class="btn primary">保存配置</button>
+            <span id="settings-msg" class="status-chip"></span>
+          </div>
+        </div>
+        <div class="card settings-card">
+          <h3>关于 DeskTranslate Mobile v1.4.0</h3>
+          <p class="settings-desc">
+            • 汉字拼音（含多音字辨析与异体字）与《现代汉语规范词典》/ 中英文维基词典释义<br />
+            • 全语种词典释义自动标注来源并支持外链核验<br />
+            • 本地持久化查词数据库（IndexedDB），支持手动勾选清理与 Markdown / CSV / JSON 导出
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Navigation -->
+    <nav class="bottom-nav" aria-label="主导航">
+      <button type="button" class="nav-item active" data-view="translate">
+        <span class="nav-ico">文A</span>
+        <span>翻译</span>
+      </button>
+      <button type="button" class="nav-item" data-view="vocab">
+        <span class="nav-ico">★</span>
+        <span>生词本</span>
+      </button>
+      <button type="button" class="nav-item" data-view="db">
+        <span class="nav-ico">◷</span>
+        <span>查词库</span>
+      </button>
+      <button type="button" class="nav-item" data-view="settings">
+        <span class="nav-ico">⚙</span>
+        <span>设置</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>

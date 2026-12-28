@@ -48,6 +48,10 @@ class FreeDictionaryClient:
             if not audio_url and item.get("audio"):
                 audio_url = item["audio"]
 
+        raw_sources = first.get("sourceUrls") or []
+        source_url = str(raw_sources[0]).strip() if raw_sources else ""
+        source_label = "Free Dictionary API (Wiktionary)" if "wiktionary.org" in source_url else "Free Dictionary API"
+
         entries: list[WordEntry] = []
         for meaning in first.get("meanings") or []:
             pos = meaning.get("partOfSpeech") or ""
@@ -66,6 +70,8 @@ class FreeDictionaryClient:
                         definitions=defs,
                         examples=examples,
                         synonyms=synonyms,
+                        source=source_label,
+                        source_url=source_url,
                     )
                 )
 

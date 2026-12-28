@@ -209,8 +209,8 @@ class AppConfig:
     autostart: bool = False
     http_host: str = "127.0.0.1"
     http_port: int = 19876
-    theme: str = "dark"  # "dark" or "light"
-    popup_width: int = 520
+    theme: str = "light"  # "light" (default frosted) or "dark"
+    popup_width: int = 840
     popup_max_height: int = 640
     auto_hide_on_blur: bool = True
     request_timeout: int = 15

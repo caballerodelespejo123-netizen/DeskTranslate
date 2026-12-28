@@ -1,0 +1,222 @@
+name: Build Multi-Platform Releases (Linux, Android, iOS, Win11)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (.deb + Portable + Standalone)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system Qt libraries & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxcb-xinerama0 libxkbcommon-x11-0 libxcb-cursor0
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+
+      - name: Build Linux .deb and portable .tar.gz
+        run: |
+          chmod +x scripts/build_linux.sh
+          bash scripts/build_linux.sh
+
+      - name: Build standalone PyInstaller Linux binary
+        run: |
+          pyinstaller --clean --noconfirm DeskTranslate.spec
+          mkdir -p dist/DeskTranslate-Linux-x86_64
+          cp dist/DeskTranslate dist/DeskTranslate-Linux-x86_64/
+          cp -r browser_extension assets README.md dist/DeskTranslate-Linux-x86_64/
+          tar -C dist -czf dist/DeskTranslate-Linux-x86_64-standalone.tar.gz DeskTranslate-Linux-x86_64
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskTranslate-Linux
+          path: |
+            dist/desktranslate_*_all.deb
+            dist/DeskTranslate-Linux-*.tar.gz
+
+  build-android:
+    name: Build Android (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install mobile dependencies and sync Android
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          if [ ! -d android ]; then npx cap add android; fi
+          npx cap sync android
+
+      - name: Compile Android APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          mkdir -p ../../dist
+          cp app/build/outputs/apk/debug/app-debug.apk ../../dist/DeskTranslate-Android.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskTranslate-Android
+          path: dist/DeskTranslate-Android.apk
+
+  build-ios:
+    name: Build iOS (.ipa unsigned)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install mobile dependencies and sync iOS
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          if [ ! -d ios ]; then npx cap add ios; fi
+          npx cap sync ios
+
+      - name: Build unsigned iOS IPA with Xcode
+        run: |
+          mkdir -p dist build/ios-device build/ipa/Payload
+          cd mobile/ios/App
+          if [ -d App.xcworkspace ]; then
+            xcodebuild \
+              -workspace App.xcworkspace \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              CONFIGURATION_BUILD_DIR="$GITHUB_WORKSPACE/build/ios-device" \
+              build
+          else
+            xcodebuild \
+              -project App.xcodeproj \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              CONFIGURATION_BUILD_DIR="$GITHUB_WORKSPACE/build/ios-device" \
+              build
+          fi
+          cp -r "$GITHUB_WORKSPACE/build/ios-device/App.app" "$GITHUB_WORKSPACE/build/ipa/Payload/DeskTranslate.app"
+          cd "$GITHUB_WORKSPACE/build/ipa"
+          zip -qry "$GITHUB_WORKSPACE/dist/DeskTranslate-iOS-unsigned.ipa" Payload
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskTranslate-iOS
+          path: dist/DeskTranslate-iOS-unsigned.ipa
+
+  build-win11:
+    name: Build Windows 11 (.exe + ZIP)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+
+      - name: Build DeskTranslate.exe
+        run: pyinstaller --clean --noconfirm DeskTranslate.spec
+
+      - name: Package Win11 Release ZIP
+        shell: pwsh
+        run: |
+          $rel = "dist/DeskTranslate-Win11"
+          New-Item -ItemType Directory -Force -Path $rel | Out-Null
+          Copy-Item "dist/DeskTranslate.exe" "$rel/"
+          Copy-Item -Recurse "browser_extension" "$rel/browser_extension"
+          Copy-Item "README.md" "$rel/README.md"
+          Compress-Archive -Path "$rel/*" -DestinationPath "dist/DeskTranslate-Win11.zip" -Force
+
+      - name: Upload DeskTranslate-Win11.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskTranslate-Win11
+          path: dist/DeskTranslate-Win11.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-linux, build-android, build-ios, build-win11 ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ls -lh release-assets/
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "DeskTranslate ${TAG}" \
+              --notes "DeskTranslate ${TAG} 多平台发布版（Linux .deb / 便携包 / 独立二进制、Android .apk、iOS .ipa、Windows 11 .zip）：
+- 全新霜白极简双栏工作台 UI（支持浅色/深色一键切换、可折叠侧边栏与内置词库视图）
+- 汉字拼音（含多音字辨析、注音、异体字）与《现代汉语规范词典》/ 中英文维基词典权威释义
+- 全语种词汇释义显式标明词典来源与可点击原词条链接
+- 本地 SQLite 查词数据库，支持手动勾选清理、批量清理及 Markdown / CSV / JSON / .db 多格式导出"
+          fi

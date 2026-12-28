@@ -18,10 +18,12 @@ from desk_translate.config import AppConfig, LLMModelProfile
 from desk_translate.server import BridgeSignals, LocalBridgeServer
 from desk_translate.translators.base import (
     TranslationResult,
+    WordEntry,
     detect_unconventional_or_ancient,
     guess_source_lang,
     is_classical_chinese,
     is_english_word,
+    is_hanzi_word,
     is_single_word,
     resolve_target_lang,
 )
@@ -60,6 +62,12 @@ class TestBaseHelpers(unittest.TestCase):
         self.assertTrue(is_english_word("algorithm"))
         self.assertFalse(is_english_word("Straße"))
         self.assertFalse(is_english_word("算法"))
+
+    def test_hanzi_word_detection(self) -> None:
+        for hanzi in ("渊", "行", "饕", "氤氲", "画龙点睛", "㐀"):
+            self.assertTrue(is_hanzi_word(hanzi), f"Expected Hanzi word: {hanzi}")
+        for non_hanzi in ("画龙点睛啊", "ephemeral", "ありがとう", "사랑", "汉字a", ""):
+            self.assertFalse(is_hanzi_word(non_hanzi), f"Expected non-Hanzi word: {non_hanzi}")
 
     def test_ancient_and_unconventional_detection(self) -> None:
         self.assertTrue(is_classical_chinese("子曰：学而时习之，不亦说乎？"))
@@ -161,6 +169,8 @@ class TestProvidersAndWiktionary(unittest.TestCase):
         self.assertTrue(res.is_word)
         self.assertEqual(res.translated_text, "短暂的")
         self.assertEqual(res.phonetic, "ɪˈfɛmərəl")
+        self.assertEqual(len(res.word_entries), 1)
+        self.assertEqual(res.word_entries[0].source, "Google 词典")
 
     @patch("desk_translate.translators.bing.requests.post")
     @patch("desk_translate.translators.bing.requests.get")
@@ -212,6 +222,7 @@ class TestProvidersAndWiktionary(unittest.TestCase):
                         "synonyms": ["transitory"],
                     }
                 ],
+                "sourceUrls": ["https://en.wiktionary.org/wiki/ephemeral"],
             }
         ]
         mock_get.return_value = mock_resp
@@ -220,6 +231,11 @@ class TestProvidersAndWiktionary(unittest.TestCase):
         self.assertIsNotNone(enrichment)
         assert enrichment is not None
         self.assertEqual(enrichment.phonetic, "/ɪˈfɛm.ə.ɹəl/")
+        self.assertEqual(enrichment.entries[0].source, "Free Dictionary API (Wiktionary)")
+        self.assertEqual(
+            enrichment.entries[0].source_url,
+            "https://en.wiktionary.org/wiki/ephemeral",
+        )
 
     @patch("desk_translate.translators.wiktionary.requests.get")
     def test_wiktionary_german_and_nahuatl_parsing(self, mock_get: MagicMock) -> None:
@@ -271,6 +287,141 @@ class TestProvidersAndWiktionary(unittest.TestCase):
         assert yd is not None
         self.assertEqual(yd.phonetics[0], ("美式 IPA", "/ɪˈfemərəl/"))
         self.assertTrue(yd.audio_urls[0][1].startswith("https://dict.youdao.com/dictvoice"))
+        self.assertEqual(yd.word_entries[0].source, "有道词典")
+
+    @patch("desk_translate.translators.youdao_dict.requests.get")
+    def test_youdao_hanzi_newhh_multilingual_and_mismatch_guard(self, mock_get: MagicMock) -> None:
+        from desk_translate.translators.youdao_dict import YoudaoDictClient
+
+        # 1. Polyphone Hanzi via newhh (《现代汉语规范词典》)
+        hh_resp = MagicMock()
+        hh_resp.status_code = 200
+        hh_resp.json.return_value = {
+            "newhh": {
+                "source": {"name": "《现代汉语规范词典》"},
+                "dataList": [
+                    {
+                        "pinyin": "háng",
+                        "note": "读háng多表示事物；读xíng多表示动作。",
+                        "sense": [
+                            {
+                                "cat": "名词",
+                                "def": ["<self>行</self>列"],
+                                "examples": ["双<self>行</self>", "排成一<self>行</self>"],
+                            }
+                        ],
+                    },
+                    {
+                        "pinyin": "xíng",
+                        "variant": ["辵"],
+                        "sense": [{"cat": "动词", "def": ["走"], "examples": ["步<self>行</self>"]}],
+                    },
+                ],
+            }
+        }
+        mock_get.return_value = hh_resp
+        yd_hh = YoudaoDictClient().lookup("行", "zh-CN")
+        self.assertIsNotNone(yd_hh)
+        assert yd_hh is not None
+        self.assertEqual(yd_hh.phonetics[0], ("汉语拼音", "háng / xíng"))
+        self.assertIn("繁体/异体：辵", yd_hh.reading_guide)
+        self.assertIn("读háng", yd_hh.reading_guide)
+        self.assertEqual(yd_hh.reading_guide_source, "《现代汉语规范词典》（有道词典）")
+        self.assertEqual(yd_hh.word_entries[0].part_of_speech, "háng · 名词")
+        self.assertEqual(yd_hh.word_entries[0].definitions, ["行列"])
+        self.assertEqual(yd_hh.word_entries[0].source, "《现代汉语规范词典》（有道词典）")
+
+        # 2. Rare Hanzi mismatch guard (Youdao returns unrelated English fallback 'D')
+        bad_resp = MagicMock()
+        bad_resp.status_code = 200
+        bad_resp.json.return_value = {
+            "simple": {
+                "query": "D",
+                "word": [{"usphone": "diː", "ukphone": "diː", "return-phrase": "D"}],
+            },
+            "ec": {
+                "word": {"return-phrase": "D", "trs": [{"pos": "n.", "tran": "字母D"}]}
+            },
+        }
+        mock_get.return_value = bad_resp
+        self.assertIsNone(YoudaoDictClient().lookup("饕", "zh-CN"))
+
+        # 3. Korean (kc), French (fc), Japanese (newjc) source labels
+        kr_resp = MagicMock()
+        kr_resp.status_code = 200
+        kr_resp.json.return_value = {
+            "kc": {
+                "source": {"name": "现代韩中中韩词典"},
+                "word": [{"trs": [{"pos": "名", "tr": [{"l": {"i": ["爱，爱情。"]}}]}]}],
+            }
+        }
+        mock_get.return_value = kr_resp
+        yd_kr = YoudaoDictClient().lookup("사랑", "ko")
+        self.assertIsNotNone(yd_kr)
+        assert yd_kr is not None
+        self.assertEqual(yd_kr.word_entries[0].source, "现代韩中中韩词典")
+
+        jp_resp = MagicMock()
+        jp_resp.status_code = 200
+        jp_resp.json.return_value = {
+            "newjc": {
+                "word": {
+                    "source": {"name": "有道日汉词典"},
+                    "head": {"pjm": "にほんご", "tone": "⓪", "rs": "nihongo"},
+                    "sense": [{"cx": "名词", "phrList": [{"jmsy": "日语。"}]}],
+                }
+            }
+        }
+        mock_get.return_value = jp_resp
+        yd_jp = YoudaoDictClient().lookup("日本語", "ja")
+        self.assertIsNotNone(yd_jp)
+        assert yd_jp is not None
+        self.assertIn(("日语假名", "にほんご⓪"), yd_jp.phonetics)
+        self.assertEqual(yd_jp.word_entries[0].source, "有道日汉词典")
+
+    @patch("desk_translate.translators.wiktionary.requests.get")
+    def test_wiktionary_zh_hanzi_priority_and_nested_ol_cleanup(self, mock_get: MagicMock) -> None:
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "parse": {
+                "text": {
+                    "*": (
+                        '<h2 id="跨語言">跨語言</h2>'
+                        '<h3>漢字</h3>'
+                        '<ol><li>康熙部首第184部</li><li>跨语言占位</li></ol>'
+                        '<h2 id="漢語">漢語</h2>'
+                        '<dd><span class="pinyin-ts-form-of">'
+                        '<span class="Latn">tāo</span> (<span class="Latn">tao1</span>)</span></dd>'
+                        '<span class="Bopo">ㄊㄠ</span>'
+                        '<h3>釋義</h3>'
+                        '<ol>'
+                        '<li>贪财；贪食'
+                        '<dl><dd><div class="h-usage-example">'
+                        '<br><dl class="usex-lines"><dd>嵌套例句不应泄露</dd></dl>'
+                        '</div></dd></dl>'
+                        '<ul><li>1853, Citation that must not leak</li></ul>'
+                        '</li>'
+                        '<li>凶恶贪婪的人</li>'
+                        '</ol>'
+                    )
+                }
+            }
+        }
+        mock_get.return_value = mock_resp
+
+        res = WiktionaryClient().lookup_zh("饕", lang_hint="zh-CN")
+        self.assertIsNotNone(res)
+        assert res is not None
+        # 漢語 must take priority over earlier 跨語言 section
+        self.assertEqual(res.language_section, "漢語")
+        self.assertIn(("汉语拼音", "tāo"), res.phonetics)
+        self.assertIn(("注音", "ㄊㄠ"), res.phonetics)
+        self.assertEqual(res.source, "中文维基词典 (zh.wiktionary.org)")
+        self.assertTrue(res.source_url.startswith("https://zh.wiktionary.org/wiki/"))
+        self.assertEqual(len(res.entries), 1)
+        self.assertEqual(res.entries[0].definitions, ["贪财；贪食", "凶恶贪婪的人"])
+        self.assertEqual(res.entries[0].source, "中文维基词典 (zh.wiktionary.org)")
 
     def test_offline_ipa_phoneticizer(self) -> None:
         from desk_translate.translators.phonetics_local import estimate_offline_ipa
@@ -335,6 +486,7 @@ class TestProvidersAndWiktionary(unittest.TestCase):
         self.assertEqual(len(res.phonetics_list), 2)
         self.assertIn("yuè", res.reading_guide)
         self.assertIn("论语", res.cultural_notes)
+        self.assertEqual(res.word_entries[0].source, "大模型 (test-model)")
 
     def test_llm_missing_key_error(self) -> None:
         profile = LLMModelProfile(
@@ -387,6 +539,118 @@ class TestProvidersAndWiktionary(unittest.TestCase):
         self.assertEqual(res.translated_text, "把握当下")
         # TTS fallback should be attached for Latin ("la")
         self.assertTrue(any(u.startswith("tts:la:") for _, u in res.audio_urls))
+
+    def test_manager_hanzi_and_non_english_source_routing(self) -> None:
+        from desk_translate.translators.wiktionary import WiktionaryPhonetics
+        from desk_translate.translators.youdao_dict import YoudaoDictData
+
+        cfg = AppConfig(provider="google")
+        manager = TranslationManager(cfg)
+
+        # 1. Hanzi multi-source merging & pinyin deduplication
+        google_hanzi = TranslationResult(
+            source_text="行",
+            translated_text="OK",
+            provider_id="google",
+            provider_name="Google 翻译",
+            detected_lang="zh-CN",
+            target_lang="en",
+            is_word=True,
+            phonetic="Xíng",
+            word_entries=[
+                WordEntry(part_of_speech="动词", definitions=["walk"], source="Google 词典")
+            ],
+        )
+        yd_hanzi = YoudaoDictData(
+            phonetics=[("汉语拼音", "háng / xíng")],
+            word_entries=[
+                WordEntry(
+                    part_of_speech="háng · 名词",
+                    definitions=["行列"],
+                    source="《现代汉语规范词典》（有道词典）",
+                    source_url="https://dict.youdao.com/result?word=%E8%A1%8C",
+                )
+            ],
+            reading_guide="读háng表行列；读xíng表行走。",
+            reading_guide_source="《现代汉语规范词典》（有道词典）",
+        )
+        zh_wikt_hanzi = WiktionaryPhonetics(
+            language_section="漢語",
+            phonetics=[("汉语拼音", "xíng"), ("注音", "ㄒㄧㄥˊ")],
+            entries=[
+                WordEntry(
+                    part_of_speech="釋義",
+                    definitions=["道路；行走"],
+                    source="中文维基词典 (zh.wiktionary.org)",
+                    source_url="https://zh.wiktionary.org/wiki/%E8%A1%8C",
+                )
+            ],
+            source="中文维基词典 (zh.wiktionary.org)",
+            source_url="https://zh.wiktionary.org/wiki/%E8%A1%8C",
+        )
+
+        with (
+            patch.object(manager.get_provider("google"), "translate", return_value=google_hanzi),
+            patch.object(manager._youdao_dict, "lookup", return_value=yd_hanzi),
+            patch.object(manager._wiktionary, "lookup_zh", return_value=zh_wikt_hanzi),
+            patch.object(manager._wiktionary, "lookup", return_value=None),
+        ):
+            res = manager.translate("行", provider_id="google", source_lang="auto", target_lang="auto")
+
+        self.assertEqual(res.phonetic, "háng / xíng")
+        # Duplicate single-reading 'xíng' must be deduplicated against 'háng / xíng'
+        py_vals = [v for lbl, v in res.phonetics_list if lbl == "汉语拼音"]
+        self.assertEqual(py_vals, ["háng / xíng"])
+        self.assertIn(("注音", "ㄒㄧㄥˊ"), res.phonetics_list)
+        self.assertEqual(res.reading_guide_source, "《现代汉语规范词典》（有道词典）")
+        sources = [e.source for e in res.word_entries]
+        self.assertEqual(
+            sources,
+            [
+                "《现代汉语规范词典》（有道词典）",
+                "中文维基词典 (zh.wiktionary.org)",
+                "Google 词典",
+            ],
+        )
+        self.assertTrue(any(lbl == "汉语朗读" for lbl, _ in res.audio_urls))
+
+        # 2. French ASCII word 'bonjour' must NOT pull English FreeDictionary entries
+        google_fr = TranslationResult(
+            source_text="bonjour",
+            translated_text="早上好",
+            provider_id="google",
+            provider_name="Google 翻译",
+            detected_lang="fr",
+            target_lang="zh-CN",
+            is_word=True,
+        )
+        wikt_fr = WiktionaryPhonetics(
+            language_section="French",
+            phonetics=[("French IPA", "/bɔ̃.ʒuʁ/")],
+            entries=[
+                WordEntry(
+                    part_of_speech="Interjection",
+                    definitions=["hello; good morning"],
+                    source="Wiktionary (en.wiktionary.org)",
+                    source_url="https://en.wiktionary.org/wiki/bonjour",
+                )
+            ],
+            source="Wiktionary (en.wiktionary.org)",
+            source_url="https://en.wiktionary.org/wiki/bonjour",
+        )
+        with (
+            patch.object(manager.get_provider("google"), "translate", return_value=google_fr),
+            patch.object(manager._youdao_dict, "lookup", return_value=None),
+            patch.object(manager._dictionary, "lookup") as mock_en_dict,
+            patch.object(manager._wiktionary, "lookup_zh", return_value=None),
+            patch.object(manager._wiktionary, "lookup", return_value=wikt_fr),
+        ):
+            fr_res = manager.translate("bonjour", provider_id="google", source_lang="fr", target_lang="zh-CN")
+
+        mock_en_dict.assert_not_called()
+        self.assertEqual(fr_res.english_entries, [])
+        self.assertEqual(len(fr_res.word_entries), 1)
+        self.assertEqual(fr_res.word_entries[0].source, "Wiktionary (en.wiktionary.org)")
 
 
 class TestServerAndUI(unittest.TestCase):
@@ -460,13 +724,127 @@ class TestServerAndUI(unittest.TestCase):
         popup.close()
         dlg.close()
 
+    def test_popup_render_hanzi_and_source_attribution(self) -> None:
+        cfg = AppConfig()
+        manager = TranslationManager(cfg)
+        popup = TranslatePopup(cfg, manager)
+
+        # 1. Hanzi lookup renders '汉字词典' badge, polyphone guide, and explicit sources
+        popup._render_result(
+            TranslationResult(
+                source_text="行",
+                translated_text="OK",
+                provider_id="google",
+                provider_name="Google 翻译",
+                detected_lang="zh-CN",
+                target_lang="en",
+                is_word=True,
+                phonetic="háng / xíng",
+                phonetics_list=[("汉语拼音", "háng / xíng"), ("注音", "ㄒㄧㄥˊ")],
+                reading_guide="读háng表行列；读xíng表行走。",
+                reading_guide_source="《现代汉语规范词典》（有道词典）",
+                word_entries=[
+                    WordEntry(
+                        part_of_speech="háng · 名词",
+                        definitions=["行列"],
+                        source="《现代汉语规范词典》（有道词典）",
+                        source_url="https://dict.youdao.com/result?word=%E8%A1%8C",
+                    ),
+                    WordEntry(
+                        part_of_speech="釋義",
+                        definitions=["道路"],
+                        source="中文维基词典 (zh.wiktionary.org)",
+                        source_url="https://zh.wiktionary.org/wiki/%E8%A1%8C",
+                    ),
+                    WordEntry(
+                        part_of_speech="动词",
+                        definitions=["walk"],
+                        source="Google 词典",
+                    ),
+                ],
+            )
+        )
+        self.assertEqual(popup._mode_badge.text(), "汉字词典")
+        self.assertFalse(popup._dict_card.isHidden())
+        hanzi_html = popup._dict_view.toHtml()
+        self.assertIn("读音辨析", hanzi_html)
+        self.assertIn("来源：《现代汉语规范词典》（有道词典）", hanzi_html)
+        self.assertIn("来源：中文维基词典 (zh.wiktionary.org)", hanzi_html)
+        self.assertIn("来源：Google 词典", hanzi_html)
+
+        # 2. English/multilingual word renders '单词词典' and sources for both word & English entries
+        popup._render_result(
+            TranslationResult(
+                source_text="ephemeral",
+                translated_text="短暂的",
+                provider_id="google",
+                provider_name="Google 翻译",
+                detected_lang="en",
+                target_lang="zh-CN",
+                is_word=True,
+                phonetic="/ɪˈfemərəl/",
+                word_entries=[
+                    WordEntry(
+                        part_of_speech="adj.",
+                        definitions=["短暂的"],
+                        source="有道词典",
+                        source_url="https://dict.youdao.com/result?word=ephemeral",
+                    )
+                ],
+                english_entries=[
+                    WordEntry(
+                        part_of_speech="adjective",
+                        definitions=["Lasting for a short period of time."],
+                        source="Free Dictionary API (Wiktionary)",
+                        source_url="https://en.wiktionary.org/wiki/ephemeral",
+                    )
+                ],
+            )
+        )
+        self.assertEqual(popup._mode_badge.text(), "单词词典")
+        en_html = popup._dict_view.toHtml()
+        self.assertIn("来源：有道词典", en_html)
+        self.assertIn("来源：Free Dictionary API (Wiktionary)", en_html)
+
+        popup.close()
+
     def test_history_store_and_dialog(self) -> None:
+        import sqlite3
+        import time
+
         from desk_translate.history import HistoryRecord, HistoryStore
         from desk_translate.ui.history_dialog import HistoryDialog
         from desk_translate.win_hotkey import WindowsGlobalHotkey
 
         with tempfile.TemporaryDirectory() as tmp:
-            store = HistoryStore(Path(tmp) / "history.json")
+            tmp_dir = Path(tmp)
+            # 1. Verify legacy history.json auto-migrates into SQLite history.db
+            legacy_json = tmp_dir / "history.json"
+            legacy_json.write_text(
+                json.dumps(
+                    [
+                        {
+                            "source_text": "legacy_word",
+                            "translated_text": "旧词",
+                            "phonetic": "/ˈleɡəsi/",
+                            "detected_lang": "en",
+                            "target_lang": "zh-CN",
+                            "is_word": True,
+                            "starred": True,
+                            "timestamp": time.time() - 40 * 86400,
+                        }
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            store = HistoryStore(legacy_json)
+            self.assertEqual(store.db_path, tmp_dir / "history.db")
+            self.assertTrue(store.db_path.exists())
+            self.assertTrue(store.is_starred("legacy_word"))
+
+            # 2. Add Hanzi & English records with rich definitions/sources and verify query_count upsert
             store.add(
                 HistoryRecord(
                     source_text="ephemeral",
@@ -474,18 +852,151 @@ class TestServerAndUI(unittest.TestCase):
                     phonetic="/ɪˈfemərəl/",
                     detected_lang="en",
                     target_lang="zh-CN",
+                    is_word=True,
+                    sources="有道词典 / Free Dictionary API (Wiktionary)",
+                    definitions=[
+                        {"pos": "adj.", "definitions": ["短暂的"], "source": "有道词典"}
+                    ],
                 )
             )
+            # Querying same word again increments query_count and preserves starred status
             self.assertFalse(store.is_starred("ephemeral"))
             self.assertTrue(store.toggle_star("ephemeral"))
             self.assertTrue(store.is_starred("ephemeral"))
+            updated = store.add(
+                HistoryRecord(
+                    source_text="ephemeral",
+                    translated_text="短暂的",
+                    phonetic="/ɪˈfemərəl/",
+                    detected_lang="en",
+                    target_lang="zh-CN",
+                    is_word=True,
+                )
+            )
+            self.assertEqual(updated.query_count, 2)
+            self.assertTrue(updated.starred)
+            self.assertIn("有道词典", updated.sources)
+
+            store.add(
+                HistoryRecord(
+                    source_text="行",
+                    translated_text="OK",
+                    phonetic="háng / hàng / xíng / héng",
+                    detected_lang="zh-CN",
+                    target_lang="en",
+                    is_word=True,
+                    sources="《现代汉语规范词典》（有道词典）",
+                    definitions=[
+                        {
+                            "pos": "háng · 名词",
+                            "definitions": ["行列"],
+                            "source": "《现代汉语规范词典》（有道词典）",
+                        }
+                    ],
+                )
+            )
+            store.add(
+                HistoryRecord(
+                    source_text="old_unstarred",
+                    translated_text="旧记录",
+                    detected_lang="en",
+                    target_lang="zh-CN",
+                    is_word=True,
+                    timestamp=time.time() - 15 * 86400,
+                )
+            )
+
+            # Verify multi-format export (Markdown / CSV / JSON / SQLite backup)
             md = store.export_markdown(starred_only=True)
             self.assertIn("ephemeral", md)
             self.assertIn("/ɪˈfemərəl/", md)
+            self.assertIn("有道词典", md)
 
+            csv_out = store.export_csv(starred_only=False)
+            self.assertTrue(csv_out.startswith("\ufeff"))
+            self.assertIn("《现代汉语规范词典》（有道词典）", csv_out)
+            self.assertIn("háng / hàng / xíng / héng", csv_out)
+
+            json_out = json.loads(store.export_json(starred_only=False))
+            self.assertEqual(json_out["count"], 4)
+
+            backup_db = tmp_dir / "backup.db"
+            store.export_sqlite(backup_db)
+            self.assertTrue(backup_db.exists())
+            conn = sqlite3.connect(str(backup_db))
+            try:
+                cnt = conn.execute("SELECT COUNT(*) FROM query_history").fetchone()[0]
+                self.assertEqual(cnt, 4)
+            finally:
+                conn.close()
+
+            # 3. Verify HistoryDialog manual checkbox selection, checked-only export, and selective cleanup
             hdlg = HistoryDialog(store)
-            self.assertIsNotNone(hdlg)
+            self.assertEqual(hdlg._table.rowCount(), 4)
+            hdlg.select_unstarred()
+            checked_sources = {r.source_text for r in hdlg.checked_records()}
+            self.assertEqual(checked_sources, {"行", "old_unstarred"})
+
+            # Export ONLY manually checked records to JSON & Markdown
+            sel_json = tmp_dir / "selected.json"
+            exported_n = hdlg.export_records("json", sel_json, checked_only=True)
+            self.assertEqual(exported_n, 2)
+            sel_payload = json.loads(sel_json.read_text(encoding="utf-8"))
+            self.assertEqual({r["source_text"] for r in sel_payload["records"]}, {"行", "old_unstarred"})
+
+            # Manually delete ONLY the checked records
+            removed = hdlg.delete_checked_records(confirm=False)
+            self.assertEqual(removed, 2)
+            self.assertEqual(hdlg._table.rowCount(), 2)
+            remaining = {r.source_text for r in store.list_records()}
+            self.assertEqual(remaining, {"ephemeral", "legacy_word"})
+
+            # Verify time-based & full cleanup helpers
+            store.add(
+                HistoryRecord(
+                    source_text="stale_item",
+                    translated_text="过期项",
+                    timestamp=time.time() - 10 * 86400,
+                )
+            )
+            self.assertEqual(store.clear_older_than(7, keep_starred=True), 1)
+            self.assertEqual(store.clear_all(), 2)
+            self.assertEqual(store.get_stats()["total"], 0)
             hdlg.close()
+
+            # 4. Verify TranslatePopup._on_translation_done persists definitions & sources into SQLite
+            cfg = AppConfig()
+            mgr = TranslationManager(cfg)
+            popup = TranslatePopup(cfg, mgr, history_store=store)
+            popup._seq = 1
+            popup._on_translation_done(
+                1,
+                TranslationResult(
+                    source_text="渊",
+                    translated_text="deep",
+                    provider_id="google",
+                    provider_name="Google 翻译",
+                    detected_lang="zh-CN",
+                    target_lang="en",
+                    is_word=True,
+                    phonetic="yuān",
+                    word_entries=[
+                        WordEntry(
+                            part_of_speech="名词",
+                            definitions=["深潭；深池"],
+                            source="《现代汉语规范词典》（有道词典）",
+                            source_url="https://dict.youdao.com/result?word=%E6%B8%8A",
+                        )
+                    ],
+                ),
+            )
+            saved = store.list_records()
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0].source_text, "渊")
+            self.assertEqual(saved[0].phonetic, "yuān")
+            self.assertIn("《现代汉语规范词典》（有道词典）", saved[0].sources)
+            self.assertEqual(saved[0].definitions[0]["definitions"], ["深潭；深池"])
+            popup.close()
 
         mods, vk = WindowsGlobalHotkey.parse_shortcut("Ctrl+Alt+T")
         self.assertTrue(mods & WindowsGlobalHotkey.MOD_CONTROL)

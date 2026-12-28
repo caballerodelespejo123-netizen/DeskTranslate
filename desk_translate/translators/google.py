@@ -64,6 +64,7 @@ class GoogleTranslator(BaseTranslator):
                     WordEntry(
                         part_of_speech=pos,
                         definitions=[", ".join(terms[:8])],
+                        source="Google 词典",
                     )
                 )
 

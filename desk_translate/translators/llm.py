@@ -78,23 +78,27 @@ class LLMTranslator(BaseTranslator):
         is_unconv, unconv_desc, _ = detect_unconventional_or_ancient(text, source_lang)
 
         system_prompt = (
-            "你是一位精通现代语言、世界小语种（如克丘亚语、纳瓦特尔语、希腊语、德语、日语、韩语等）"
+            "你是一位精通现代语言、汉语文字训诂、世界小语种（如克丘亚语、纳瓦特尔语、希腊语、德语、日语、韩语等）"
             "以及古文字与古典文献（如古汉语/文言文、拉丁语、古希腊语、梵语、古埃及圣书体、楔形文字等）的语言学与翻译专家。\n"
             "请严格只返回一个合法的 JSON 对象（不要输出额外解释），字段如下：\n"
             "{\n"
-            '  "translated_text": "准确、自然的译文（若为古汉语/文言文，给出流畅的现代白话译文）",\n'
-            '  "detected_lang": "识别出的源语言名称（例如：德语、克丘亚语、古典纳瓦特尔语、古典拉丁语、古汉语）",\n'
+            '  "translated_text": "准确、自然的译文（若为古汉语/文言文，给出流畅的现代白话译文；若为单个汉字或汉语词语，给出核心译文或简明释义）",\n'
+            '  "detected_lang": "识别出的源语言名称（例如：现代汉语、古汉语、德语、克丘亚语、古典纳瓦特尔语、古典拉丁语）",\n'
             '  "is_ancient": true或false,\n'
-            '  "phonetic": "主音标或读音（IPA 国际音标；若是古汉语请给出拼音与中古/上古拟音参考）",\n'
-            '  "phonetics": [{"label": "标注类型（如 IPA / 古典拉丁音 / 中古音拟音 / 现代拼音 / 罗马音）", "value": "具体音标或读音"}],\n'
-            '  "reading_guide": "简明发音提示（如重音、特殊辅音/声调、通假字或古音读法说明；无则空字符串）",\n'
-            '  "word_entries": [{"pos": "词性或字词", "definitions": ["释义1", "释义2"], "examples": ["简短例句（可选）"], "synonyms": ["近义词（可选）"]}],\n'
-            '  "cultural_notes": "简要语法、词源或古文重点字词注释（1-3句，无则空字符串）"\n'
+            '  "phonetic": "主音标或读音（外语用 IPA；汉字/汉语词条请给出带声调的现代汉语拼音，多音字用 / 分隔；古汉语可附中古音参考）",\n'
+            '  "phonetics": [{"label": "标注类型（如 汉语拼音 / IPA / 古典拉丁音 / 中古音拟音 / 罗马音）", "value": "具体音标或读音"}],\n'
+            '  "reading_guide": "简明发音提示（如多音字辨析、重音、特殊辅音/声调、通假字或古音读法说明；无则空字符串）",\n'
+            '  "word_entries": [{"pos": "词性或读音分项", "definitions": ["释义1", "释义2"], "examples": ["简短例句或组词（可选）"], "synonyms": ["近义词（可选）"], "source": "若依据权威词典/古籍如《现代汉语词典》《说文解字》《康熙字典》等请注明书名，否则空字符串"}],\n'
+            '  "cultural_notes": "简要语法、词源、字形结构或古文重点字词注释（1-3句，无则空字符串）"\n'
             "}"
         )
 
         lang_hint = f"用户指定源语言：{source_lang}" if source_lang != "auto" else "源语言：自动识别"
-        mode_hint = "当前为单个单词/词条，请务必给出准确的 IPA 音标、发音指南与词性释义。" if is_word else "当前为短语/句子/段落。"
+        mode_hint = (
+            "当前为单个汉字或词汇，请务必给出准确读音/音标、分项词语释义，并在 source 中注明参考词典或典籍来源（如无特定来源留空）。"
+            if is_word
+            else "当前为短语/句子/段落。"
+        )
         extra_hint = f"系统检测特征：{unconv_desc}。" if is_unconv else ""
 
         user_prompt = (
@@ -151,6 +155,12 @@ class LLMTranslator(BaseTranslator):
             defs = [str(d) for d in (entry.get("definitions") or []) if d]
             exs = [str(e) for e in (entry.get("examples") or []) if e]
             syns = [str(s) for s in (entry.get("synonyms") or []) if s]
+            raw_src = str(entry.get("source") or "").strip()
+            entry_source = (
+                f"大模型 ({profile.model} · 参考 {raw_src})"
+                if raw_src
+                else f"大模型 ({profile.model})"
+            )
             if defs:
                 word_entries.append(
                     WordEntry(
@@ -158,6 +168,7 @@ class LLMTranslator(BaseTranslator):
                         definitions=defs,
                         examples=exs,
                         synonyms=syns,
+                        source=entry_source,
                     )
                 )
 

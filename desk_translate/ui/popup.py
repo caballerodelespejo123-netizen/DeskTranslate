@@ -1,4 +1,4 @@
-"""Floating translation popup window with multilingual phonetics, audio, and LLM selector."""
+"""Clean macOS / Frost Minimalist dual-pane desktop translator workspace (LexiTranslate & SwiftTrans style)."""
 
 from __future__ import annotations
 
@@ -6,15 +6,18 @@ import html
 from typing import Callable
 
 from PyQt5.QtCore import QEvent, QPoint, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QDesktopServices, QKeyEvent
+from PyQt5.QtGui import QColor, QCursor, QDesktopServices, QKeyEvent, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
     QComboBox,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QShortcut,
+    QStackedWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -24,6 +27,8 @@ from ..audio import AudioPlayer
 from ..config import SUPPORTED_LANGUAGES, TARGET_LANGUAGES, AppConfig
 from ..history import HistoryRecord, HistoryStore
 from ..translators import TranslationManager, TranslationResult
+from ..translators.base import WordEntry, is_hanzi_word
+from .history_dialog import HistoryPanel
 from .styles import get_theme_qss
 
 
@@ -84,7 +89,7 @@ class _SourceTextEdit(QPlainTextEdit):
 
 
 class TranslatePopup(QWidget):
-    """Frameless floating card displaying word/sentence/ancient translation."""
+    """Frameless frost-minimalist dual-pane workspace with sidebar, dictionary card, and SQLite DB."""
 
     open_settings_requested = pyqtSignal()
     open_history_requested = pyqtSignal()
@@ -92,6 +97,7 @@ class TranslatePopup(QWidget):
     source_lang_changed = pyqtSignal(str)
     target_lang_changed = pyqtSignal(str)
     llm_profile_changed = pyqtSignal(str)
+    theme_changed = pyqtSignal(str)
     _audio_status_signal = pyqtSignal(str)
 
     def __init__(
@@ -112,12 +118,14 @@ class TranslatePopup(QWidget):
         self._on_copy_suppress = on_copy_suppress
         self._audio_player = AudioPlayer()
         self._pinned = False
+        self._sidebar_visible = True
         self._drag_pos: QPoint | None = None
         self._seq = 0
         self._workers: list[_TranslateWorker] = []
         self._last_result: TranslationResult | None = None
         self._current_audio_map: dict[str, str] = {}
         self._suppress_combo_signals = False
+        self._history_panel: HistoryPanel | None = None
 
         self._audio_status_signal.connect(self._status_label_update)
         self._build_ui()
@@ -125,33 +133,85 @@ class TranslatePopup(QWidget):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setContentsMargins(14, 14, 14, 14)
 
         self._card = QWidget(self)
         self._card.setObjectName("PopupCard")
         shadow = QGraphicsDropShadowEffect(self._card)
-        shadow.setBlurRadius(24)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 110))
+        shadow.setBlurRadius(30)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(15, 23, 42, 42))
         self._card.setGraphicsEffect(shadow)
         outer.addWidget(self._card)
 
         card_layout = QVBoxLayout(self._card)
-        card_layout.setContentsMargins(0, 0, 0, 10)
-        card_layout.setSpacing(6)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
 
-        # Header bar (draggable)
+        # ── 1. Top macOS-inspired Header Bar ────────────────────────────────
         self._header = QWidget(self._card)
         self._header.setObjectName("HeaderBar")
+        self._header.setFixedHeight(48)
         header_layout = QHBoxLayout(self._header)
-        header_layout.setContentsMargins(10, 7, 8, 7)
-        header_layout.setSpacing(6)
+        header_layout.setContentsMargins(14, 0, 14, 0)
+        header_layout.setSpacing(8)
+
+        # Traffic-light dots (Close / Pin / Toggle Sidebar)
+        dots_box = QHBoxLayout()
+        dots_box.setSpacing(7)
+        self._close_dot = QPushButton("", self._header)
+        self._close_dot.setObjectName("DotClose")
+        self._close_dot.setFixedSize(12, 12)
+        self._close_dot.setToolTip("关闭窗口 (Esc)")
+        self._close_dot.clicked.connect(self.hide)
+        dots_box.addWidget(self._close_dot)
+
+        self._pin_btn = QPushButton("", self._header)
+        self._pin_btn.setObjectName("DotPin")
+        self._pin_btn.setFixedSize(12, 12)
+        self._pin_btn.setToolTip("固定窗口（点击外部不自动隐藏）")
+        self._pin_btn.clicked.connect(self._toggle_pin)
+        dots_box.addWidget(self._pin_btn)
+
+        self._expand_dot = QPushButton("", self._header)
+        self._expand_dot.setObjectName("DotExpand")
+        self._expand_dot.setFixedSize(12, 12)
+        self._expand_dot.setToolTip("展开 / 收起左侧导航栏")
+        self._expand_dot.clicked.connect(self._toggle_sidebar)
+        dots_box.addWidget(self._expand_dot)
+        header_layout.addLayout(dots_box)
+
+        header_layout.addSpacing(6)
+
+        brand_icon = QLabel("译", self._header)
+        brand_icon.setObjectName("BrandIcon")
+        brand_icon.setFixedSize(24, 24)
+        brand_icon.setAlignment(Qt.AlignCenter)
+        header_layout.addWidget(brand_icon)
+
+        brand_title = QLabel("DeskTranslate", self._header)
+        brand_title.setObjectName("BrandTitle")
+        header_layout.addWidget(brand_title)
 
         self._mode_badge = QLabel("翻译", self._header)
         self._mode_badge.setObjectName("ModeBadge")
+        self._mode_badge.setFixedHeight(22)
         header_layout.addWidget(self._mode_badge)
 
+        header_layout.addStretch(1)
+
+        # Quick search bar (exact LexiTranslate top-right search)
+        self._quick_search = QLineEdit(self._header)
+        self._quick_search.setObjectName("QuickSearch")
+        self._quick_search.setPlaceholderText("搜索词库、历史... (Ctrl+K)")
+        self._quick_search.setFixedSize(190, 30)
+        self._quick_search.returnPressed.connect(self._on_quick_search)
+        header_layout.addWidget(self._quick_search)
+
+        # Translation engine & optional LLM profile picker
         self._provider_combo = QComboBox(self._header)
+        self._provider_combo.setToolTip("选择翻译引擎")
+        self._provider_combo.setFixedHeight(30)
         for p in self._manager.list_providers():
             self._provider_combo.addItem(p.provider_name, p.provider_id)
         self._provider_combo.currentIndexChanged.connect(self._on_provider_selected)
@@ -159,123 +219,344 @@ class TranslatePopup(QWidget):
 
         self._llm_combo = QComboBox(self._header)
         self._llm_combo.setToolTip("选择大模型 (LLM)")
+        self._llm_combo.setFixedHeight(30)
         self._llm_combo.currentIndexChanged.connect(self._on_llm_profile_selected)
         header_layout.addWidget(self._llm_combo)
 
-        header_layout.addStretch(1)
+        # Light / Dark segmented pill (exact SwiftTrans top-right switch)
+        theme_box = QWidget(self._header)
+        theme_box.setObjectName("ThemeSwitchBox")
+        theme_box.setFixedHeight(30)
+        theme_layout = QHBoxLayout(theme_box)
+        theme_layout.setContentsMargins(3, 3, 3, 3)
+        theme_layout.setSpacing(2)
 
-        self._star_btn = QPushButton("☆", self._header)
-        self._star_btn.setObjectName("IconBtn")
-        self._star_btn.setToolTip("收藏到生词本")
-        self._star_btn.clicked.connect(self._toggle_star)
-        header_layout.addWidget(self._star_btn)
+        self._light_btn = QPushButton("☀", theme_box)
+        self._light_btn.setObjectName("ThemeBtn")
+        self._light_btn.setFixedSize(26, 22)
+        self._light_btn.setToolTip("浅色霜白主题")
+        self._light_btn.clicked.connect(lambda: self._switch_theme("light"))
+        theme_layout.addWidget(self._light_btn)
 
-        self._history_btn = QPushButton("📖", self._header)
-        self._history_btn.setObjectName("IconBtn")
-        self._history_btn.setToolTip("生词本与翻译历史")
-        self._history_btn.clicked.connect(self.open_history_requested.emit)
-        header_layout.addWidget(self._history_btn)
-
-        self._pin_btn = QPushButton("📌", self._header)
-        self._pin_btn.setObjectName("IconBtn")
-        self._pin_btn.setToolTip("固定窗口（点击外部不自动隐藏）")
-        self._pin_btn.clicked.connect(self._toggle_pin)
-        header_layout.addWidget(self._pin_btn)
-
-        self._settings_btn = QPushButton("⚙", self._header)
-        self._settings_btn.setObjectName("IconBtn")
-        self._settings_btn.setToolTip("设置（翻译源 / 古文字 / 大模型）")
-        self._settings_btn.clicked.connect(self.open_settings_requested.emit)
-        header_layout.addWidget(self._settings_btn)
-
-        self._close_btn = QPushButton("✕", self._header)
-        self._close_btn.setObjectName("IconBtn")
-        self._close_btn.setToolTip("关闭 (Esc)")
-        self._close_btn.clicked.connect(self.hide)
-        header_layout.addWidget(self._close_btn)
+        self._dark_btn = QPushButton("☾", theme_box)
+        self._dark_btn.setObjectName("ThemeBtn")
+        self._dark_btn.setFixedSize(26, 22)
+        self._dark_btn.setToolTip("深色主题")
+        self._dark_btn.clicked.connect(lambda: self._switch_theme("dark"))
+        theme_layout.addWidget(self._dark_btn)
+        header_layout.addWidget(theme_box)
 
         card_layout.addWidget(self._header)
 
-        # Body container
-        body = QWidget(self._card)
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(12, 2, 12, 0)
-        body_layout.setSpacing(7)
+        # ── 2. Middle Split Area (Sidebar + Main Stacked Workspace) ─────────
+        mid_row = QHBoxLayout()
+        mid_row.setContentsMargins(0, 0, 0, 0)
+        mid_row.setSpacing(0)
 
-        # Language selector row (Source -> Target, including minority & ancient languages)
+        # Left navigation sidebar (LexiTranslate style)
+        self._sidebar = QWidget(self._card)
+        self._sidebar.setObjectName("Sidebar")
+        self._sidebar.setFixedWidth(160)
+        sb_layout = QVBoxLayout(self._sidebar)
+        sb_layout.setContentsMargins(10, 14, 10, 12)
+        sb_layout.setSpacing(4)
+
+        self._nav_translate = QPushButton("文A  翻译", self._sidebar)
+        self._nav_translate.setObjectName("NavBtn")
+        self._nav_translate.clicked.connect(lambda: self._switch_nav("translate"))
+        sb_layout.addWidget(self._nav_translate)
+
+        self._nav_vocab = QPushButton("★   生词本", self._sidebar)
+        self._nav_vocab.setObjectName("NavBtn")
+        self._nav_vocab.clicked.connect(lambda: self._switch_nav("vocab"))
+        sb_layout.addWidget(self._nav_vocab)
+
+        self._nav_history = QPushButton("◷   查词库", self._sidebar)
+        self._nav_history.setObjectName("NavBtn")
+        self._nav_history.clicked.connect(lambda: self._switch_nav("history"))
+        sb_layout.addWidget(self._nav_history)
+
+        self._nav_settings = QPushButton("⚙   设置", self._sidebar)
+        self._nav_settings.setObjectName("NavBtn")
+        self._nav_settings.clicked.connect(self.open_settings_requested.emit)
+        sb_layout.addWidget(self._nav_settings)
+
+        sb_layout.addStretch(1)
+
+        self._sidebar_stat = QLabel("SQLite 词库就绪", self._sidebar)
+        self._sidebar_stat.setObjectName("SidebarStat")
+        self._sidebar_stat.setWordWrap(True)
+        sb_layout.addWidget(self._sidebar_stat)
+
+        mid_row.addWidget(self._sidebar)
+
+        # Right column: Stacked content + sleek footer bar
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(0)
+
+        self._stack = QStackedWidget(self._card)
+
+        # ── Page 0: Dual-Pane Translator + Bottom Dictionary & Definitions ──
+        trans_page = QWidget(self._stack)
+        trans_layout = QVBoxLayout(trans_page)
+        trans_layout.setContentsMargins(14, 14, 14, 12)
+        trans_layout.setSpacing(10)
+
+        # Language selector row (Source <-> Target)
         lang_row = QHBoxLayout()
-        lang_row.setContentsMargins(0, 0, 0, 0)
-        lang_row.setSpacing(6)
+        lang_row.setSpacing(10)
 
-        self._source_combo = QComboBox(body)
-        self._source_combo.setToolTip("源语言（支持小语种与古文字）")
+        self._source_combo = QComboBox(trans_page)
+        self._source_combo.setToolTip("源语言（支持 67 种现代/小语种/古文字）")
         for code, label in SUPPORTED_LANGUAGES:
             short = label.split(" (")[0]
             self._source_combo.addItem(short, code)
         self._source_combo.currentIndexChanged.connect(self._on_source_selected)
         lang_row.addWidget(self._source_combo, 1)
 
-        self._swap_btn = QPushButton("⇄", body)
-        self._swap_btn.setObjectName("IconBtn")
+        self._swap_btn = QPushButton("⇄", trans_page)
+        self._swap_btn.setObjectName("SwapBtn")
+        self._swap_btn.setFixedSize(36, 32)
         self._swap_btn.setToolTip("互换源语言与目标语言")
         self._swap_btn.clicked.connect(self._swap_languages)
         lang_row.addWidget(self._swap_btn)
 
-        self._target_combo = QComboBox(body)
+        self._target_combo = QComboBox(trans_page)
         self._target_combo.setToolTip("目标语言")
         for code, label in TARGET_LANGUAGES:
             short = "智能中↔英" if code == "auto" else label.split(" (")[0]
             self._target_combo.addItem(short, code)
         self._target_combo.currentIndexChanged.connect(self._on_target_selected)
         lang_row.addWidget(self._target_combo, 1)
+        trans_layout.addLayout(lang_row)
 
-        body_layout.addLayout(lang_row)
+        # Dual side-by-side white cards
+        panes_row = QHBoxLayout()
+        panes_row.setSpacing(12)
 
-        # Editable source text box
-        self._source_edit = _SourceTextEdit(body)
+        # Left white card: Source input + bottom toolbar + char counter
+        source_card = QWidget(trans_page)
+        source_card.setObjectName("PaneCard")
+        src_card_layout = QVBoxLayout(source_card)
+        src_card_layout.setContentsMargins(12, 10, 12, 8)
+        src_card_layout.setSpacing(6)
+
+        self._source_edit = _SourceTextEdit(source_card)
         self._source_edit.setObjectName("SourceEdit")
         self._source_edit.setPlaceholderText(
-            "选中文本右键/快捷键翻译，或在此直接输入（支持小语种/古文字）后按 Ctrl+Enter..."
+            "在此输入、粘贴或选中文本，支持汉字查音释义、多语种与古文字翻译..."
         )
-        self._source_edit.setFixedHeight(64)
+        self._source_edit.setMinimumHeight(138)
         self._source_edit.submit_requested.connect(self._retranslate_from_input)
-        body_layout.addWidget(self._source_edit)
+        self._source_edit.textChanged.connect(self._update_char_count)
+        src_card_layout.addWidget(self._source_edit, 1)
 
-        # Translation result browser
-        self._result_view = QTextBrowser(body)
+        src_bar = QHBoxLayout()
+        src_bar.setSpacing(4)
+
+        self._clear_btn = QPushButton("清空", source_card)
+        self._clear_btn.setObjectName("SecondaryBtn")
+        self._clear_btn.clicked.connect(self._clear_all)
+        src_bar.addWidget(self._clear_btn)
+
+        self._translate_btn = QPushButton("翻译", source_card)
+        self._translate_btn.setObjectName("PrimaryBtn")
+        self._translate_btn.setToolTip("立即翻译 (Ctrl+Enter)")
+        self._translate_btn.clicked.connect(self._retranslate_from_input)
+        src_bar.addWidget(self._translate_btn)
+
+        src_bar.addStretch(1)
+
+        self._char_count = QLabel("0 / 5000", source_card)
+        self._char_count.setObjectName("CharCount")
+        src_bar.addWidget(self._char_count)
+        src_card_layout.addLayout(src_bar)
+        panes_row.addWidget(source_card, 1)
+
+        # Right white card: Primary translation & phonetics + action bar
+        target_card = QWidget(trans_page)
+        target_card.setObjectName("PaneCard")
+        tgt_card_layout = QVBoxLayout(target_card)
+        tgt_card_layout.setContentsMargins(12, 10, 12, 8)
+        tgt_card_layout.setSpacing(6)
+
+        self._result_view = QTextBrowser(target_card)
         self._result_view.setObjectName("ResultView")
         self._result_view.setOpenLinks(False)
         self._result_view.anchorClicked.connect(self._on_anchor_clicked)
-        self._result_view.setMinimumHeight(165)
-        body_layout.addWidget(self._result_view, 1)
+        self._result_view.setMinimumHeight(138)
+        tgt_card_layout.addWidget(self._result_view, 1)
 
-        # Bottom action bar
-        footer_layout = QHBoxLayout()
-        footer_layout.setContentsMargins(0, 2, 0, 0)
-        footer_layout.setSpacing(8)
+        tgt_bar = QHBoxLayout()
+        tgt_bar.setSpacing(4)
 
-        self._status_label = QLabel("就绪", body)
+        self._copy_btn = QPushButton("复制译文", target_card)
+        self._copy_btn.setObjectName("SecondaryBtn")
+        self._copy_btn.clicked.connect(self._copy_translation)
+        tgt_bar.addWidget(self._copy_btn)
+
+        self._star_btn = QPushButton("☆", target_card)
+        self._star_btn.setObjectName("IconBtn")
+        self._star_btn.setToolTip("收藏到生词本")
+        self._star_btn.clicked.connect(self._toggle_star)
+        tgt_bar.addWidget(self._star_btn)
+
+        self._history_btn = QPushButton("词库", target_card)
+        self._history_btn.setObjectName("SecondaryBtn")
+        self._history_btn.setToolTip("查词数据库 / 导出与清理")
+        self._history_btn.clicked.connect(self._open_history_view)
+        tgt_bar.addWidget(self._history_btn)
+
+        tgt_bar.addStretch(1)
+        tgt_card_layout.addLayout(tgt_bar)
+        panes_row.addWidget(target_card, 1)
+
+        trans_layout.addLayout(panes_row, 2)
+
+        # Bottom White Card: Dictionary & Definitions (LexiTranslate bottom card)
+        self._dict_card = QWidget(trans_page)
+        self._dict_card.setObjectName("DictCard")
+        dict_layout = QVBoxLayout(self._dict_card)
+        dict_layout.setContentsMargins(14, 10, 14, 10)
+        dict_layout.setSpacing(4)
+
+        self._dict_header = QLabel("词典释义与来源 · Dictionary & Definitions", self._dict_card)
+        self._dict_header.setObjectName("DictHeader")
+        dict_layout.addWidget(self._dict_header)
+
+        self._dict_view = QTextBrowser(self._dict_card)
+        self._dict_view.setObjectName("DictView")
+        self._dict_view.setOpenLinks(False)
+        self._dict_view.anchorClicked.connect(self._on_anchor_clicked)
+        self._dict_view.setMinimumHeight(148)
+        self._dict_view.setMaximumHeight(240)
+        dict_layout.addWidget(self._dict_view, 1)
+
+        self._dict_card.setVisible(False)
+        trans_layout.addWidget(self._dict_card, 1)
+
+        self._stack.addWidget(trans_page)
+
+        # ── Page 1: Embedded SQLite Query Database & Vocab Panel ────────────
+        db_page = QWidget(self._stack)
+        db_layout = QVBoxLayout(db_page)
+        db_layout.setContentsMargins(14, 12, 14, 10)
+        if self._history is not None:
+            self._history_panel = HistoryPanel(self._history, db_page)
+            self._history_panel.item_selected.connect(self._on_db_item_open)
+            self._history_panel.data_changed.connect(self._refresh_sidebar_stats)
+            db_layout.addWidget(self._history_panel)
+        else:
+            db_layout.addWidget(QLabel("未启用查词数据库。", db_page))
+        self._stack.addWidget(db_page)
+
+        right_col.addWidget(self._stack, 1)
+
+        # Sleek Footer Bar (SwiftTrans bottom status & shortcut bar)
+        footer = QWidget(self._card)
+        footer.setObjectName("FooterBar")
+        footer.setFixedHeight(34)
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(14, 0, 14, 0)
+        footer_layout.setSpacing(10)
+
+        self._status_label = QLabel("就绪", footer)
         self._status_label.setObjectName("StatusLabel")
         footer_layout.addWidget(self._status_label, 1)
 
-        self._clear_btn = QPushButton("清空", body)
-        self._clear_btn.setObjectName("SecondaryBtn")
-        self._clear_btn.clicked.connect(self._clear_all)
-        footer_layout.addWidget(self._clear_btn)
+        shortcut_hint = QLabel("Ctrl+Enter 翻译 · Ctrl+K 搜词库 · Esc 隐藏", footer)
+        shortcut_hint.setObjectName("ShortcutHint")
+        footer_layout.addWidget(shortcut_hint)
 
-        self._translate_btn = QPushButton("翻译", body)
-        self._translate_btn.setObjectName("SecondaryBtn")
-        self._translate_btn.setToolTip("重新翻译 (Ctrl+Enter)")
-        self._translate_btn.clicked.connect(self._retranslate_from_input)
-        footer_layout.addWidget(self._translate_btn)
+        right_col.addWidget(footer)
+        mid_row.addLayout(right_col, 1)
+        card_layout.addLayout(mid_row, 1)
 
-        self._copy_btn = QPushButton("复制译文", body)
-        self._copy_btn.setObjectName("PrimaryBtn")
-        self._copy_btn.clicked.connect(self._copy_translation)
-        footer_layout.addWidget(self._copy_btn)
+        # Ctrl+K quick search shortcut
+        self._search_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._search_shortcut.activated.connect(self._quick_search.setFocus)
 
-        body_layout.addLayout(footer_layout)
-        card_layout.addWidget(body, 1)
+        self._switch_nav("translate")
+        self._refresh_sidebar_stats()
+
+    def _set_nav_active(self, active_btn: QPushButton) -> None:
+        for btn in (self._nav_translate, self._nav_vocab, self._nav_history):
+            btn.setProperty("active", "true" if btn is active_btn else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _switch_nav(self, key: str) -> None:
+        if key == "translate":
+            self._stack.setCurrentIndex(0)
+            self._set_nav_active(self._nav_translate)
+        elif key == "vocab":
+            if self._history_panel is not None:
+                self._history_panel.reload_all()
+                self._history_panel.set_tab(2)
+                self._stack.setCurrentIndex(1)
+                self._set_nav_active(self._nav_vocab)
+            else:
+                self.open_history_requested.emit()
+        elif key == "history":
+            if self._history_panel is not None:
+                self._history_panel.reload_all()
+                self._history_panel.set_tab(0)
+                self._stack.setCurrentIndex(1)
+                self._set_nav_active(self._nav_history)
+            else:
+                self.open_history_requested.emit()
+
+    def _open_history_view(self) -> None:
+        if self._history_panel is not None:
+            self._switch_nav("history")
+        else:
+            self.open_history_requested.emit()
+
+    def _on_quick_search(self) -> None:
+        q = self._quick_search.text().strip()
+        if self._history_panel is not None:
+            self._switch_nav("history")
+            self._history_panel.set_search_query(q)
+        else:
+            self.open_history_requested.emit()
+
+    def _on_db_item_open(self, source_text: str) -> None:
+        self._switch_nav("translate")
+        self.show_and_translate(source_text, near_cursor=False)
+
+    def _refresh_sidebar_stats(self) -> None:
+        if self._history is None:
+            return
+        st = self._history.get_stats()
+        self._sidebar_stat.setText(
+            f"SQLite 词库\n共 {st['total']} 条 · 收藏 {st['starred']}"
+        )
+
+    def _toggle_sidebar(self) -> None:
+        self._sidebar_visible = not self._sidebar_visible
+        self._sidebar.setVisible(self._sidebar_visible)
+        base_w = max(760, self._config.popup_width)
+        self.setFixedWidth(base_w if self._sidebar_visible else max(620, base_w - 154))
+
+    def _switch_theme(self, theme: str) -> None:
+        if self._config.theme == theme:
+            return
+        self._config.theme = theme
+        self.apply_config(self._config)
+        self.theme_changed.emit(theme)
+
+    def _update_theme_buttons(self) -> None:
+        is_dark = self._config.theme == "dark"
+        self._light_btn.setProperty("active", "false" if is_dark else "true")
+        self._dark_btn.setProperty("active", "true" if is_dark else "false")
+        for btn in (self._light_btn, self._dark_btn):
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _update_char_count(self) -> None:
+        n = len(self._source_edit.toPlainText())
+        self._char_count.setText(f"{n} / 5000")
 
     def stop_audio(self) -> None:
         self._audio_player.stop()
@@ -283,8 +564,10 @@ class TranslatePopup(QWidget):
     def apply_config(self, config: AppConfig) -> None:
         self._config = config
         self.setStyleSheet(get_theme_qss(config.theme))
-        self.setFixedWidth(max(420, config.popup_width))
-        self.setMaximumHeight(max(400, config.popup_max_height))
+        base_w = max(760, config.popup_width)
+        self.setFixedWidth(base_w if self._sidebar_visible else max(620, base_w - 154))
+        self.setMaximumHeight(max(500, config.popup_max_height))
+        self._update_theme_buttons()
 
         self._suppress_combo_signals = True
         try:
@@ -316,6 +599,7 @@ class TranslatePopup(QWidget):
 
     def show_and_translate(self, text: str, near_cursor: bool = True) -> None:
         cleaned = text.strip()
+        self._switch_nav("translate")
         self._source_edit.setPlainText(cleaned)
         if near_cursor or not self.isVisible():
             self._position_window(near_cursor=near_cursor)
@@ -326,12 +610,14 @@ class TranslatePopup(QWidget):
             self._start_translation(cleaned)
         else:
             self._mode_badge.setText("翻译")
+            self._dict_card.setVisible(False)
             self._result_view.setHtml(
-                "<p style='color:#8E95A8;'>请输入或选中需要翻译的单词、句子或古文字。</p>"
+                "<p style='color:#94A3B8;'>请输入或选中需要翻译的汉字、单词、句子或古文字。</p>"
             )
             self._status_label.setText("等待输入")
 
     def show_empty(self) -> None:
+        self._switch_nav("translate")
         self._position_window(near_cursor=False)
         self.show()
         self.raise_()
@@ -344,7 +630,7 @@ class TranslatePopup(QWidget):
         screen = QApplication.screenAt(cursor) or QApplication.primaryScreen()
         geo = screen.availableGeometry()
         w = self.width()
-        h = max(self.height(), 400)
+        h = max(self.height(), 460)
 
         if not near_cursor or (cursor.x() == 0 and cursor.y() == 0):
             x = geo.x() + (geo.width() - w) // 2
@@ -409,7 +695,7 @@ class TranslatePopup(QWidget):
 
         self._status_label.setText("正在翻译...")
         self._result_view.setHtml(
-            "<p style='color:#60A5FA; margin-top:8px;'>⏳ 正在请求翻译源与音标词典...</p>"
+            "<p style='color:#3B82F6; margin-top:6px;'>⏳ 正在查询翻译引擎与多源词典...</p>"
         )
 
         worker = _TranslateWorker(
@@ -439,6 +725,23 @@ class TranslatePopup(QWidget):
             return
         self._last_result = result
         if result.ok and self._history and result.source_text:
+            saved_defs: list[dict[str, object]] = []
+            saved_sources: list[str] = []
+            for entry in (*result.word_entries, *result.english_entries):
+                src_label = (entry.source or result.provider_name or "").strip()
+                if src_label and src_label not in saved_sources:
+                    saved_sources.append(src_label)
+                if entry.definitions:
+                    saved_defs.append(
+                        {
+                            "pos": entry.part_of_speech,
+                            "definitions": list(entry.definitions[:4]),
+                            "source": src_label,
+                            "source_url": entry.source_url,
+                        }
+                    )
+            if not saved_sources and result.provider_name:
+                saved_sources.append(result.provider_name)
             self._history.add(
                 HistoryRecord(
                     source_text=result.source_text,
@@ -449,8 +752,11 @@ class TranslatePopup(QWidget):
                     provider_name=result.provider_name,
                     is_word=result.is_word,
                     is_ancient=result.is_ancient,
+                    sources=" / ".join(saved_sources),
+                    definitions=saved_defs[:10],
                 )
             )
+            self._refresh_sidebar_stats()
         self._update_star_icon()
         self._render_result(result)
 
@@ -471,6 +777,7 @@ class TranslatePopup(QWidget):
             return
         self._history.toggle_star(self._last_result.source_text)
         self._update_star_icon()
+        self._refresh_sidebar_stats()
 
     def _swap_languages(self) -> None:
         src = self._source_combo.currentData()
@@ -495,6 +802,8 @@ class TranslatePopup(QWidget):
     def _clear_all(self) -> None:
         self._source_edit.clear()
         self._result_view.clear()
+        self._dict_view.clear()
+        self._dict_card.setVisible(False)
         self._last_result = None
         self._update_star_icon()
         self._status_label.setText("就绪")
@@ -516,35 +825,41 @@ class TranslatePopup(QWidget):
         QDesktopServices.openUrl(url)
 
     def _render_result(self, result: TranslationResult) -> None:
-        is_dark = self._config.theme != "light"
-        muted = "#9CA3AF" if is_dark else "#6B7280"
+        is_dark = self._config.theme == "dark"
+        muted = "#94A3B8" if is_dark else "#64748B"
         accent = "#60A5FA" if is_dark else "#2563EB"
-        pos_bg = "#31364A" if is_dark else "#E0E7FF"
+        pos_bg = "#27314A" if is_dark else "#EFF6FF"
         pos_fg = "#93C5FD" if is_dark else "#1D4ED8"
-        chip_bg = "#2A3248" if is_dark else "#EFF6FF"
-        note_bg = "#2A2D3A" if is_dark else "#F3F4F6"
+        chip_bg = "#222A3E" if is_dark else "#F1F5F9"
+        note_bg = "#212636" if is_dark else "#F8FAFC"
         warn_bg = "#3A2F1E" if is_dark else "#FEF3C7"
         warn_fg = "#FCD34D" if is_dark else "#92400E"
-        divider = "#353846" if is_dark else "#E5E7EB"
+        divider = "#2B3245" if is_dark else "#E5E9F2"
 
         self._current_audio_map = {}
 
         if not result.ok:
             self._mode_badge.setText("失败")
             self._status_label.setText(result.provider_name or "翻译失败")
+            self._dict_card.setVisible(False)
             err = html.escape(result.error or "未知错误")
             self._result_view.setHtml(
-                f"<div style='color:#F87171; line-height:1.6;'>"
+                f"<div style='color:#EF4444; line-height:1.6;'>"
                 f"<b>翻译失败</b><br>{err}<br>"
-                f"<span style='color:{muted}; font-size:12px;'>提示：可在顶部下拉框切换其他翻译源，或点击 ⚙ 配置大模型。</span>"
+                f"<span style='color:{muted}; font-size:12px;'>提示：可在顶部切换其他翻译引擎，或点击左侧「设置」配置大模型。</span>"
                 f"</div>"
             )
             return
 
+        is_hanzi = is_hanzi_word(result.source_text) and result.detected_lang not in (
+            "ja", "ko", "日语", "韩语", "朝鲜语"
+        )
         if result.is_ancient and result.is_word:
             self._mode_badge.setText("古文字·词典")
         elif result.is_ancient:
             self._mode_badge.setText("古文字/小语种")
+        elif result.is_word and is_hanzi:
+            self._mode_badge.setText("汉字词典")
         elif result.is_word:
             self._mode_badge.setText("单词词典")
         else:
@@ -552,11 +867,11 @@ class TranslatePopup(QWidget):
 
         lang_info = f"{result.detected_lang or 'auto'} → {result.target_lang}"
         auto_tag = " [智能路由]" if result.used_llm_fallback else ""
-        self._status_label.setText(f"{result.provider_name}{auto_tag}  |  {lang_info}")
+        self._status_label.setText(f"{result.provider_name}{auto_tag}  ·  {lang_info}")
 
-        parts: list[str] = []
+        # ── Right Pane: Primary Translation + Phonetics + Audio Chips ───────
+        main_parts: list[str] = []
 
-        # Headline for words (or short ancient phrases) + clickable audio buttons
         if result.is_word or result.phonetic or result.phonetics_list or result.audio_urls:
             audio_chips: list[str] = []
             for idx, (lbl, src) in enumerate(result.audio_urls[:3]):
@@ -564,33 +879,32 @@ class TranslatePopup(QWidget):
                 self._current_audio_map[key] = src
                 audio_chips.append(
                     f"<a href='{key}' style='background:{chip_bg}; color:{accent}; "
-                    f"text-decoration:none; padding:2px 7px; border-radius:4px; "
+                    f"text-decoration:none; padding:2px 8px; border-radius:6px; "
                     f"font-size:11.5px; margin-right:6px;'>🔊 {html.escape(lbl)}</a>"
                 )
 
             if result.is_word:
                 word_html = html.escape(result.source_text)
                 inline_ipa = (
-                    f"&nbsp;&nbsp;<span style='color:{accent}; font-size:13px;'>"
+                    f"&nbsp;&nbsp;<span style='color:{accent}; font-size:13.5px; font-weight:500;'>"
                     f"{html.escape(result.phonetic)}</span>"
                     if result.phonetic
                     else ""
                 )
-                parts.append(
-                    f"<div style='margin-bottom:5px;'>"
-                    f"<span style='font-size:18px; font-weight:bold;'>{word_html}</span>"
+                main_parts.append(
+                    f"<div style='margin-bottom:6px;'>"
+                    f"<span style='font-size:18px; font-weight:700;'>{word_html}</span>"
                     f"{inline_ipa}</div>"
                 )
             elif result.phonetic:
-                parts.append(
-                    f"<div style='color:{accent}; font-size:12.5px; margin-bottom:4px;'>"
+                main_parts.append(
+                    f"<div style='color:{accent}; font-size:12.5px; margin-bottom:5px;'>"
                     f"读音 / 音标：{html.escape(result.phonetic)}</div>"
                 )
 
             if audio_chips:
-                parts.append(f"<div style='margin-bottom:6px;'>{''.join(audio_chips)}</div>")
+                main_parts.append(f"<div style='margin-bottom:7px;'>{''.join(audio_chips)}</div>")
 
-            # Detailed multi-accent / ancient phonetics list
             if result.phonetics_list:
                 ph_items = []
                 for lbl, val in result.phonetics_list[:5]:
@@ -598,109 +912,164 @@ class TranslatePopup(QWidget):
                         f"<span style='color:{muted}; font-size:11.5px;'>{html.escape(lbl)}:</span> "
                         f"<span style='color:{accent}; font-size:12px;'>{html.escape(val)}</span>"
                     )
-                parts.append(
-                    f"<div style='margin-bottom:6px; line-height:1.5;'>"
+                main_parts.append(
+                    f"<div style='margin-bottom:8px; line-height:1.55;'>"
                     f"{' &nbsp;|&nbsp; '.join(ph_items)}</div>"
                 )
 
-        # Primary translated text
         trans_html = html.escape(result.translated_text).replace("\n", "<br>")
-        parts.append(
-            f"<div style='font-size:15px; font-weight:600; line-height:1.65; margin-bottom:8px;'>"
+        main_parts.append(
+            f"<div style='font-size:15.5px; font-weight:600; line-height:1.68; margin-bottom:6px;'>"
             f"{trans_html}</div>"
         )
 
-        # Pronunciation / reading guide (ancient readings, stress, special sounds)
+        if result.alternatives:
+            main_parts.append(
+                f"<div style='margin-top:8px; padding-top:6px; border-top:1px solid {divider};'>"
+                f"<span style='color:{muted}; font-size:11px;'>备选译文：</span>"
+                f"<span style='font-size:12.5px;'>{html.escape(' · '.join(result.alternatives[:3]))}</span>"
+                f"</div>"
+            )
+
+        if result.hint_message:
+            main_parts.append(
+                f"<div style='background:{warn_bg}; color:{warn_fg}; padding:6px 9px; "
+                f"border-radius:7px; margin-top:8px; font-size:11.5px; line-height:1.45;'>"
+                f"💡 {html.escape(result.hint_message)}</div>"
+            )
+
+        self._result_view.setHtml("".join(main_parts))
+
+        # ── Bottom Card: Dictionary & Definitions with Explicit Sources ─────
+        def _source_tag_html(src_name: str, src_url: str = "") -> str:
+            label = html.escape(src_name or result.provider_name or "词典")
+            tag_style = (
+                f"background:{chip_bg}; color:{muted}; "
+                f"padding:1px 7px; border-radius:5px; font-size:10.5px; text-decoration:none;"
+            )
+            if src_url and (src_url.startswith("https://") or src_url.startswith("http://")):
+                safe_url = html.escape(src_url, quote=True)
+                return f"<a href='{safe_url}' style='{tag_style} color:{accent};'>来源：{label} ↗</a>"
+            return f"<span style='{tag_style}'>来源：{label}</span>"
+
+        dict_parts: list[str] = []
+
         if result.reading_guide:
-            parts.append(
-                f"<div style='background:{note_bg}; padding:6px 8px; border-radius:6px; "
+            guide_title = "读音辨析" if is_hanzi else "发音提示"
+            guide_src = (
+                f" {_source_tag_html(result.reading_guide_source)}"
+                if result.reading_guide_source
+                else ""
+            )
+            dict_parts.append(
+                f"<div style='background:{note_bg}; padding:6px 9px; border-radius:7px; "
                 f"margin-bottom:7px; font-size:12px; line-height:1.5;'>"
-                f"<b style='color:{accent};'>发音提示：</b>{html.escape(result.reading_guide)}</div>"
+                f"<b style='color:{accent};'>{guide_title}：</b>{guide_src} "
+                f"{html.escape(result.reading_guide)}</div>"
             )
 
-        # Bilingual / LLM word entries
         if result.word_entries:
-            parts.append(
-                f"<hr style='border:none; border-top:1px solid {divider}; margin:7px 0;'>"
-            )
+            grouped: list[tuple[str, str, list[WordEntry]]] = []
+            group_map: dict[tuple[str, str], list[WordEntry]] = {}
             for entry in result.word_entries:
-                pos = html.escape(entry.part_of_speech)
-                defs = html.escape("; ".join(entry.definitions))
-                badge = (
-                    f"<span style='background:{pos_bg}; color:{pos_fg}; "
-                    f"padding:1px 6px; border-radius:4px; font-size:11px;'>{pos}</span> "
-                    if pos
-                    else ""
-                )
-                parts.append(
-                    f"<div style='margin:4px 0; line-height:1.5; font-size:13px;'>"
-                    f"{badge}{defs}</div>"
-                )
-                for ex in entry.examples[:1]:
-                    parts.append(
-                        f"<div style='margin:2px 0 3px 12px; color:{muted}; "
-                        f"font-style:italic; font-size:12px;'>“{html.escape(ex)}”</div>"
-                    )
+                src_name = (entry.source or result.provider_name or "词典").strip()
+                src_url = (entry.source_url or "").strip()
+                gkey = (src_name, src_url)
+                if gkey not in group_map:
+                    bucket: list[WordEntry] = []
+                    group_map[gkey] = bucket
+                    grouped.append((src_name, src_url, bucket))
+                group_map[gkey].append(entry)
 
-        # Cultural / etymology / Classical Chinese glosses
+            section_title = "汉字 / 词语释义" if is_hanzi else "词语释义"
+            for idx_g, (src_name, src_url, entries) in enumerate(grouped):
+                if idx_g > 0 or dict_parts:
+                    dict_parts.append(
+                        f"<hr style='border:none; border-top:1px solid {divider}; margin:6px 0;'>"
+                    )
+                dict_parts.append(
+                    f"<div style='margin-bottom:4px; line-height:1.4;'>"
+                    f"<span style='color:{muted}; font-size:11px; font-weight:600;'>{section_title}</span>"
+                    f"&nbsp;&nbsp;{_source_tag_html(src_name, src_url)}"
+                    f"</div>"
+                )
+                for entry in entries:
+                    pos = html.escape(entry.part_of_speech)
+                    defs = html.escape("；".join(entry.definitions))
+                    badge = (
+                        f"<span style='background:{pos_bg}; color:{pos_fg}; "
+                        f"padding:1px 6px; border-radius:4px; font-size:11px;'>{pos}</span> "
+                        if pos
+                        else ""
+                    )
+                    dict_parts.append(
+                        f"<div style='margin:3px 0; line-height:1.5; font-size:13px;'>"
+                        f"{badge}{defs}</div>"
+                    )
+                    for ex in entry.examples[:1]:
+                        dict_parts.append(
+                            f"<div style='margin:1px 0 3px 12px; color:{muted}; "
+                            f"font-style:italic; font-size:12px;'>“{html.escape(ex)}”</div>"
+                        )
+
         if result.cultural_notes:
-            parts.append(
-                f"<div style='background:{note_bg}; padding:6px 8px; border-radius:6px; "
-                f"margin-top:7px; font-size:12px; line-height:1.5;'>"
-                f"<b style='color:{accent};'>注释与词源：</b>{html.escape(result.cultural_notes)}</div>"
+            note_src = f" {_source_tag_html(result.provider_name)}" if result.provider_name else ""
+            dict_parts.append(
+                f"<div style='background:{note_bg}; padding:6px 9px; border-radius:7px; "
+                f"margin-top:6px; font-size:12px; line-height:1.5;'>"
+                f"<b style='color:{accent};'>注释与词源：</b>{note_src} "
+                f"{html.escape(result.cultural_notes)}</div>"
             )
 
-        # English dictionary enrichment
         if result.english_entries:
-            parts.append(
-                f"<hr style='border:none; border-top:1px solid {divider}; margin:8px 0;'>"
-                f"<div style='color:{muted}; font-size:11px; margin-bottom:4px;'>英英释义 & 例句</div>"
+            en_src = result.english_entries[0].source or "Free Dictionary API"
+            en_url = result.english_entries[0].source_url or ""
+            if dict_parts:
+                dict_parts.append(
+                    f"<hr style='border:none; border-top:1px solid {divider}; margin:6px 0;'>"
+                )
+            dict_parts.append(
+                f"<div style='margin-bottom:4px; line-height:1.4;'>"
+                f"<span style='color:{muted}; font-size:11px; font-weight:600;'>英英释义 & 例句</span>"
+                f"&nbsp;&nbsp;{_source_tag_html(en_src, en_url)}"
+                f"</div>"
             )
             for entry in result.english_entries[:3]:
                 pos = html.escape(entry.part_of_speech)
-                parts.append(
-                    f"<div style='margin-top:6px;'>"
+                dict_parts.append(
+                    f"<div style='margin-top:4px;'>"
                     f"<span style='background:{pos_bg}; color:{pos_fg}; "
                     f"padding:1px 6px; border-radius:4px; font-size:11px;'>{pos}</span>"
                     f"</div>"
                 )
                 for idx, d in enumerate(entry.definitions[:2], 1):
-                    parts.append(
-                        f"<div style='margin:3px 0 2px 6px; font-size:12.5px; line-height:1.45;'>"
+                    dict_parts.append(
+                        f"<div style='margin:2px 0 2px 6px; font-size:12.5px; line-height:1.45;'>"
                         f"{idx}. {html.escape(d)}</div>"
                     )
                 for ex in entry.examples[:1]:
-                    parts.append(
-                        f"<div style='margin:2px 0 4px 12px; color:{muted}; "
+                    dict_parts.append(
+                        f"<div style='margin:2px 0 3px 12px; color:{muted}; "
                         f"font-style:italic; font-size:12px;'>“{html.escape(ex)}”</div>"
                     )
                 if entry.synonyms:
                     syns = html.escape(", ".join(entry.synonyms[:5]))
-                    parts.append(
-                        f"<div style='margin:2px 0 4px 12px; color:{accent}; font-size:11.5px;'>"
+                    dict_parts.append(
+                        f"<div style='margin:2px 0 3px 12px; color:{accent}; font-size:11.5px;'>"
                         f"近义词: {syns}</div>"
                     )
 
-        # Alternatives
-        if result.alternatives:
-            parts.append(
-                f"<hr style='border:none; border-top:1px solid {divider}; margin:8px 0;'>"
-                f"<div style='color:{muted}; font-size:11px; margin-bottom:4px;'>备选译文</div>"
+        if dict_parts:
+            self._dict_header.setText(
+                "汉字读音与词典释义 · Dictionary & Definitions"
+                if is_hanzi
+                else "词典释义与来源 · Dictionary & Definitions"
             )
-            for alt in result.alternatives:
-                parts.append(
-                    f"<div style='margin:2px 0; font-size:12.5px;'>• {html.escape(alt)}</div>"
-                )
-
-        # Non-intrusive hint banner (e.g. ancient text detected without LLM key)
-        if result.hint_message:
-            parts.append(
-                f"<div style='background:{warn_bg}; color:{warn_fg}; padding:6px 8px; "
-                f"border-radius:6px; margin-top:8px; font-size:11.5px; line-height:1.45;'>"
-                f"💡 {html.escape(result.hint_message)}</div>"
-            )
-
-        self._result_view.setHtml("".join(parts))
+            self._dict_view.setHtml("".join(dict_parts))
+            self._dict_card.setVisible(True)
+        else:
+            self._dict_view.clear()
+            self._dict_card.setVisible(False)
 
     def _copy_translation(self) -> None:
         if not self._last_result or not self._last_result.translated_text:
@@ -709,7 +1078,7 @@ class TranslatePopup(QWidget):
         if self._on_copy_suppress:
             self._on_copy_suppress(text)
         QApplication.clipboard().setText(text)
-        self._copy_btn.setText("已复制 ✓")
+        self._copy_btn.setText("✓ 已复制")
         QTimer.singleShot(1200, lambda: self._copy_btn.setText("复制译文"))
 
     def _toggle_pin(self) -> None:
@@ -717,6 +1086,7 @@ class TranslatePopup(QWidget):
         self._pin_btn.setProperty("pinned", "true" if self._pinned else "false")
         self._pin_btn.style().unpolish(self._pin_btn)
         self._pin_btn.style().polish(self._pin_btn)
+        self._status_label.setText("窗口已固定" if self._pinned else "已取消固定")
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key_Escape:
