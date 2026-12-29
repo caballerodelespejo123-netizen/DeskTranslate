@@ -4,6 +4,8 @@
 
 ## 核心功能
 
+- **桌面全应用右键悬浮「译」快捷翻译**：
+  - 在任意桌面应用中划选文字后右键单击，光标旁无闪烁浮出 28×28 小巧「`译`」图标，点击即翻（支持 Linux Wayland/X11 与 Windows 11，无其他冗余触发干扰）
 - **全新双栏霜白极简 UI**：
   - 左侧可折叠导航栏（翻译 / 生词本 / 查词库 / 设置）、顶部快速搜词（`Ctrl+K`）与浅色/深色一键切换（`☀ / ☾`）
   - 左右双栏白卡即时对照（带字数统计与一键复制/收藏）+ 底部独立「词典释义与来源」卡片
@@ -21,12 +23,12 @@
 
 ## 多平台打包与下载
 
-推送标签（如 `v1.4.0`）后，[.github/workflows/build-release.yml](.github/workflows/build-release.yml) 会自动在 GitHub Actions 构建并发布以下全部平台产物（可在仓库 **Releases** 或 **Actions → Artifacts** 直接下载）：
+推送标签（如 `v1.4.1`）后，[.github/workflows/build-release.yml](.github/workflows/build-release.yml) 会自动在 GitHub Actions 构建并发布以下全部平台产物（可在仓库 **Releases** 或 **Actions → Artifacts** 直接下载）：
 
 | 平台 | 安装包 / 产物 | 本地构建方式 |
 | --- | --- | --- |
-| **Linux (Ubuntu / Debian)** | `desktranslate_1.4.0_all.deb` | `bash scripts/build_linux.sh` |
-| **Linux (通用便携 / 独立版)** | `DeskTranslate-Linux-1.4.0.tar.gz` / `DeskTranslate-Linux-x86_64-standalone.tar.gz` | `bash scripts/build_linux.sh` / `pyinstaller DeskTranslate.spec` |
+| **Linux (Ubuntu / Debian)** | `desktranslate_1.4.1_all.deb` | `bash scripts/build_linux.sh` |
+| **Linux (通用便携 / 独立版)** | `DeskTranslate-Linux-1.4.1.tar.gz` / `DeskTranslate-Linux-x86_64-standalone.tar.gz` | `bash scripts/build_linux.sh` / `pyinstaller DeskTranslate.spec` |
 | **Android** | `DeskTranslate-Android.apk` | `cd mobile && npm install && npm run build:android` |
 | **iOS** | `DeskTranslate-iOS-unsigned.ipa`（支持 AltStore / SideStore / TrollStore / Sideloadly 侧载，或用 Xcode 打开 `mobile/ios/App` 真机签名） | GitHub Actions `macos-latest` 自动构建 / macOS Xcode |
 | **Windows 11** | `DeskTranslate-Win11.zip`（含 `DeskTranslate.exe` + 浏览器扩展） | 双击 `build_win11.bat` 或 GitHub Actions `windows-latest` |
@@ -35,7 +37,7 @@
 
 ```bash
 # 方式一：安装 .deb 包（Ubuntu / Debian）
-sudo apt install ./dist/desktranslate_1.4.0_all.deb
+sudo apt install ./dist/desktranslate_1.4.1_all.deb
 desktranslate --show
 
 # 方式二：源码直接运行

@@ -1,4 +1,4 @@
-"""Main application controller, system tray, and clipboard listener."""
+"""Main application controller, system tray, and right-click floating '译' trigger."""
 
 from __future__ import annotations
 
@@ -15,41 +15,44 @@ from PyQt5.QtWidgets import QAction, QActionGroup, QApplication, QMenu, QSystemT
 from . import __app_name__, __version__
 from .config import AppConfig
 from .history import HistoryStore
+from .mouse_trigger import GlobalMouseListener
 from .platform_utils import IS_WINDOWS, set_autostart
 from .server import BridgeSignals, LocalBridgeServer
 from .translators import TranslationManager
-from .ui import HistoryDialog, SettingsDialog, TranslatePopup, create_app_icon
+from .ui import (
+    HistoryDialog,
+    QuickTranslatePill,
+    SettingsDialog,
+    TranslatePopup,
+    create_app_icon,
+)
 from .win_hotkey import WindowsGlobalHotkey
 
 
-def read_system_selection_text(clipboard: QClipboard) -> str:
-    """Read highlighted primary selection first, falling back to clipboard."""
-    # 1. Try Qt PRIMARY selection
+def read_primary_selection_text(clipboard: QClipboard) -> str:
+    """Read highlighted PRIMARY selection only (never falls back to standard clipboard)."""
     if clipboard.supportsSelection():
         primary = clipboard.text(QClipboard.Selection).strip()
         if primary:
             return primary
 
-    # 2. Try wl-paste (Wayland) or xclip (X11/XWayland) for PRIMARY selection
     for cmd in (
         ["wl-paste", "--primary", "--no-newline"],
         ["xclip", "-o", "-selection", "primary"],
     ):
         if shutil.which(cmd[0]):
             try:
-                out = subprocess.check_output(cmd, timeout=0.6, stderr=subprocess.DEVNULL)
+                out = subprocess.check_output(cmd, timeout=0.45, stderr=subprocess.DEVNULL)
                 text = out.decode("utf-8", errors="ignore").strip()
                 if text:
                     return text
             except Exception:
                 pass
-
-    # 3. Fallback to standard clipboard
-    return clipboard.text(QClipboard.Clipboard).strip()
+    return ""
 
 
 class DeskTranslateApp:
-    """Coordinates tray icon, popup window, clipboard trigger, and HTTP bridge."""
+    """Coordinates tray icon, popup window, and right-click floating '译' quick trigger."""
 
     def __init__(self, argv: list[str]) -> None:
         self.qt_app = QApplication(argv)
@@ -60,19 +63,31 @@ class DeskTranslateApp:
         self.qt_app.setWindowIcon(self.icon)
 
         self.config = AppConfig.load()
+        # Normalize legacy modes: only keep right-click floating '译' icon (or off)
+        self.config.clipboard_mode = "off"
+        if self.config.mouse_trigger_mode != "off":
+            self.config.mouse_trigger_mode = "right_click_menu"
+
         self.manager = TranslationManager(self.config)
         self.history = HistoryStore()
-        self._win_hotkey: WindowsGlobalHotkey | None = None
 
         self._suppressed_copy_text: str | None = None
-        self._last_clip_text: str = ""
-        self._last_clip_time: float = 0.0
+        self._sel_seq: int = 0
+        self._last_sel_text: str = ""
+        self._last_left_release_time: float = 0.0
+        self._last_handled_sel_seq: int = -1
+        self._last_handled_sel_text: str = ""
+        self._mouse_listener: GlobalMouseListener | None = None
 
         self.popup = TranslatePopup(
             config=self.config,
             manager=self.manager,
             history_store=self.history,
             on_copy_suppress=self._suppress_next_copy,
+        )
+        self.quick_pill = QuickTranslatePill(theme=self.config.theme)
+        self.quick_pill.translate_requested.connect(
+            lambda txt: self.popup.show_and_translate(txt, near_cursor=True)
         )
         self.popup.open_settings_requested.connect(self.open_settings)
         self.popup.open_history_requested.connect(self.open_history)
@@ -83,9 +98,9 @@ class DeskTranslateApp:
         self.popup.theme_changed.connect(self._on_theme_changed)
 
         self._setup_tray()
-        self._setup_clipboard_watcher()
-        self._setup_bridge_server()
-        self._setup_windows_hotkey()
+        self._setup_selection_tracker()
+        self._setup_mouse_trigger()
+        self._setup_single_instance_server()
         self._setup_signal_handlers()
 
     def _setup_tray(self) -> None:
@@ -97,10 +112,6 @@ class DeskTranslateApp:
         open_act = QAction("打开翻译窗口", menu)
         open_act.triggered.connect(self.popup.show_empty)
         menu.addAction(open_act)
-
-        sel_act = QAction("翻译当前选中 / 剪贴板", menu)
-        sel_act.triggered.connect(self.translate_current_selection)
-        menu.addAction(sel_act)
 
         hist_act = QAction("查词数据库与生词本", menu)
         hist_act.triggered.connect(self.open_history)
@@ -124,25 +135,10 @@ class DeskTranslateApp:
             self._provider_actions[p.provider_id] = act
         menu.addMenu(provider_menu)
 
-        # Clipboard trigger submenu
-        clip_menu = QMenu("剪贴板触发模式", menu)
-        self._clip_group = QActionGroup(clip_menu)
-        self._clip_group.setExclusive(True)
-        self._clip_actions: dict[str, QAction] = {}
-        for mode, label in (
-            ("double_copy", "双按 Ctrl+C 翻译（推荐）"),
-            ("single_copy", "单次复制自动翻译"),
-            ("off", "关闭剪贴板监听"),
-        ):
-            act = QAction(label, clip_menu, checkable=True)
-            act.setChecked(self.config.clipboard_mode == mode)
-            act.triggered.connect(
-                lambda checked, m=mode: self._set_clipboard_mode(m)
-            )
-            self._clip_group.addAction(act)
-            clip_menu.addAction(act)
-            self._clip_actions[mode] = act
-        menu.addMenu(clip_menu)
+        self._right_click_act = QAction("右键弹出「译」图标", menu, checkable=True)
+        self._right_click_act.setChecked(self.config.mouse_trigger_mode != "off")
+        self._right_click_act.triggered.connect(self._toggle_right_click_trigger)
+        menu.addAction(self._right_click_act)
 
         menu.addSeparator()
 
@@ -158,14 +154,109 @@ class DeskTranslateApp:
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
-    def _setup_clipboard_watcher(self) -> None:
+    def _setup_selection_tracker(self) -> None:
+        """Track PRIMARY selection changes passively so right-click knows when fresh text is selected."""
         self._clipboard = self.qt_app.clipboard()
-        self._clipboard.dataChanged.connect(self._on_clipboard_changed)
+        if self._clipboard.supportsSelection():
+            self._clipboard.selectionChanged.connect(self._on_primary_selection_changed)
+            initial = read_primary_selection_text(self._clipboard)
+            if initial:
+                self._last_sel_text = initial
+                self._last_handled_sel_text = initial
 
-    def _setup_bridge_server(self) -> None:
+    def _setup_mouse_trigger(self) -> None:
+        if self._mouse_listener is not None:
+            self._mouse_listener.stop()
+            self._mouse_listener = None
+        if self.config.mouse_trigger_mode == "off":
+            return
+        listener = GlobalMouseListener(
+            on_left_pressed=self._on_global_left_pressed,
+            on_left_released=self._on_global_left_released,
+            on_right_clicked=self._on_global_right_clicked,
+        )
+        if listener.start():
+            self._mouse_listener = listener
+
+    def _is_cursor_inside_own_ui(self) -> bool:
+        if self.popup.isVisible() and self.popup.isActiveWindow():
+            return True
+        if self.quick_pill.isVisible() and self.quick_pill.underMouse():
+            return True
+        return False
+
+    def _record_fresh_selection(self, text: str, from_selection_event: bool = False) -> bool:
+        cleaned = text.strip()
+        if not cleaned or len(cleaned) > 2000:
+            return False
+        if self._suppressed_copy_text is not None and cleaned == self._suppressed_copy_text:
+            return False
+        if cleaned != self._last_sel_text or from_selection_event:
+            self._last_sel_text = cleaned
+            self._sel_seq += 1
+            return True
+        return False
+
+    def _on_primary_selection_changed(self) -> None:
+        if self._is_cursor_inside_own_ui():
+            return
+        text = read_primary_selection_text(self._clipboard)
+        self._record_fresh_selection(text, from_selection_event=True)
+
+    def _on_global_left_pressed(self) -> None:
+        if self.quick_pill.isVisible():
+            # Allow click on the '译' button to complete; hide if clicked elsewhere
+            QTimer.singleShot(
+                140,
+                lambda: self.quick_pill.hide()
+                if self.quick_pill.isVisible() and not self.quick_pill.underMouse()
+                else None,
+            )
+
+    def _on_global_left_released(self) -> None:
+        self._last_left_release_time = time.monotonic()
+        if self._is_cursor_inside_own_ui():
+            return
+        if not IS_WINDOWS:
+            QTimer.singleShot(70, self._sync_primary_after_left_release)
+
+    def _sync_primary_after_left_release(self) -> None:
+        if self._is_cursor_inside_own_ui():
+            return
+        text = read_primary_selection_text(self._clipboard)
+        self._record_fresh_selection(text, from_selection_event=False)
+
+    def _on_global_right_clicked(self) -> None:
+        if self.config.mouse_trigger_mode == "off":
+            return
+        if self._is_cursor_inside_own_ui():
+            return
+
+        if IS_WINDOWS:
+            if (time.monotonic() - self._last_left_release_time) > 10.0:
+                return
+            WindowsGlobalHotkey._simulate_copy()
+            text = self._clipboard.text(QClipboard.Clipboard).strip()
+            if not text or len(text) > 2000 or text == self._last_handled_sel_text:
+                return
+        else:
+            text = read_primary_selection_text(self._clipboard)
+            if not text or len(text) > 2000:
+                return
+            if self._suppressed_copy_text is not None and text == self._suppressed_copy_text:
+                return
+            is_new_text = text != self._last_handled_sel_text
+            is_new_seq = self._sel_seq != self._last_handled_sel_seq
+            if not is_new_text and not is_new_seq:
+                return
+
+        self._last_handled_sel_text = text
+        self._last_handled_sel_seq = self._sel_seq
+        self.quick_pill.show_for_text(text)
+
+    def _setup_single_instance_server(self) -> None:
+        """Listen on localhost solely for single-instance wake (/show) and health checks."""
         self._bridge_signals = BridgeSignals()
-        self._bridge_signals.translate_text.connect(self._on_bridge_translate)
-        self._bridge_signals.translate_selection.connect(self.translate_current_selection)
         self._bridge_signals.show_window.connect(self.popup.show_empty)
 
         self._server = LocalBridgeServer(
@@ -178,6 +269,7 @@ class DeskTranslateApp:
                 "version": __version__,
                 "provider": self.config.provider,
                 "target_lang": self.config.target_lang,
+                "trigger": self.config.mouse_trigger_mode,
             },
         )
         try:
@@ -188,69 +280,14 @@ class DeskTranslateApp:
                 file=sys.stderr,
             )
 
-    def _setup_windows_hotkey(self) -> None:
-        if not IS_WINDOWS:
-            return
-        if self._win_hotkey:
-            self._win_hotkey.stop()
-        self._win_hotkey = WindowsGlobalHotkey(
-            shortcut=self.config.win_global_hotkey,
-            on_trigger=self.translate_current_selection,
-        )
-        self._win_hotkey.start()
-
     def _setup_signal_handlers(self) -> None:
         signal.signal(signal.SIGINT, lambda *_: self.quit())
-        # Periodic timer lets Python handle SIGINT promptly while Qt event loop runs.
         self._sig_timer = QTimer()
         self._sig_timer.start(300)
         self._sig_timer.timeout.connect(lambda: None)
 
     def _suppress_next_copy(self, text: str) -> None:
         self._suppressed_copy_text = text
-
-    def _on_clipboard_changed(self) -> None:
-        mode = self.config.clipboard_mode
-        if mode == "off":
-            return
-
-        text = self._clipboard.text(QClipboard.Clipboard).strip()
-        if not text or len(text) > 5000:
-            return
-
-        if self._suppressed_copy_text is not None and text == self._suppressed_copy_text:
-            self._suppressed_copy_text = None
-            return
-
-        now = time.monotonic()
-        if mode == "single_copy":
-            self._last_clip_text = text
-            self._last_clip_time = now
-            self.popup.show_and_translate(text, near_cursor=True)
-            return
-
-        # double_copy mode: same text copied twice within interval
-        interval_sec = self.config.double_copy_interval_ms / 1000.0
-        if text == self._last_clip_text and (now - self._last_clip_time) <= interval_sec:
-            self._last_clip_time = 0.0
-            self.popup.show_and_translate(text, near_cursor=True)
-        else:
-            self._last_clip_text = text
-            self._last_clip_time = now
-
-    def _on_bridge_translate(self, text: str, provider_override: str) -> None:
-        if provider_override and provider_override != self.config.provider:
-            self.config.provider = provider_override
-            self.popup.apply_config(self.config)
-            self._sync_tray_checks()
-        self.popup.show_and_translate(text, near_cursor=True)
-
-    def translate_current_selection(self) -> None:
-        text = read_system_selection_text(self._clipboard)
-        if text:
-            self.popup.show_and_translate(text, near_cursor=True)
-        else:
-            self.popup.show_empty()
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
@@ -264,9 +301,11 @@ class DeskTranslateApp:
         self.config.save()
         self.popup.apply_config(self.config)
 
-    def _set_clipboard_mode(self, mode: str) -> None:
-        self.config.clipboard_mode = mode
+    def _toggle_right_click_trigger(self, checked: bool) -> None:
+        self.config.mouse_trigger_mode = "right_click_menu" if checked else "off"
         self.config.save()
+        self.quick_pill.hide()
+        self._setup_mouse_trigger()
 
     def _on_provider_changed(self, provider_id: str) -> None:
         self.config.provider = provider_id
@@ -289,12 +328,12 @@ class DeskTranslateApp:
     def _on_theme_changed(self, theme: str) -> None:
         self.config.theme = theme
         self.config.save()
+        self.quick_pill.apply_theme(theme)
 
     def _sync_tray_checks(self) -> None:
         for pid, act in self._provider_actions.items():
             act.setChecked(pid == self.config.provider)
-        for mode, act in self._clip_actions.items():
-            act.setChecked(mode == self.config.clipboard_mode)
+        self._right_click_act.setChecked(self.config.mouse_trigger_mode != "off")
 
     def open_history(self) -> None:
         dlg = HistoryDialog(self.history, parent=self.popup)
@@ -302,7 +341,6 @@ class DeskTranslateApp:
         dlg.exec_()
 
     def open_settings(self) -> None:
-        old_hotkey = self.config.win_global_hotkey
         old_autostart = self.config.autostart
         dlg = SettingsDialog(self.config, self.manager, parent=self.popup)
         if dlg.exec_():
@@ -310,31 +348,26 @@ class DeskTranslateApp:
             self.config.save()
             self.manager.update_config(self.config)
             self.popup.apply_config(self.config)
+            self.quick_pill.apply_theme(self.config.theme)
             self._sync_tray_checks()
+            self._setup_mouse_trigger()
             if self.config.autostart != old_autostart:
                 set_autostart(self.config.autostart)
-            if IS_WINDOWS and self.config.win_global_hotkey != old_hotkey:
-                self._setup_windows_hotkey()
 
     def run(self, show_startup_notice: bool = True) -> int:
         if show_startup_notice and self.tray.isSystemTrayAvailable():
-            hotkey_hint = (
-                f"选中文字按 {self.config.win_global_hotkey} 或双按 Ctrl+C 即可翻译；"
-                if IS_WINDOWS
-                else "其他应用可双按 Ctrl+C 或按全局快捷键触发；"
-            )
             self.tray.showMessage(
                 f"{__app_name__} 已在后台运行",
-                f"浏览器内右键选中文字即可翻译；{hotkey_hint}\n"
-                f"本地服务端口: {self.config.http_port}",
+                "在任意应用选中文字后右键单击，点击弹出的「译」图标即可翻译。",
                 QSystemTrayIcon.Information,
                 3000,
             )
         return self.qt_app.exec_()
 
     def quit(self) -> None:
-        if self._win_hotkey:
-            self._win_hotkey.stop()
+        if self._mouse_listener:
+            self._mouse_listener.stop()
+        self.quick_pill.hide()
         self.popup.stop_audio()
         self._server.stop()
         self.tray.hide()

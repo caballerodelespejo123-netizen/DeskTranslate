@@ -89,15 +89,13 @@ class SettingsDialog(QDialog):
             self._target_combo.setCurrentIndex(t_idx)
         form.addRow("目标语言:", self._target_combo)
 
-        # Clipboard trigger mode
-        self._clip_combo = QComboBox(tab)
-        self._clip_combo.addItem("双按 Ctrl+C 弹出翻译（推荐，防误触）", "double_copy")
-        self._clip_combo.addItem("单次 Ctrl+C 自动弹出翻译", "single_copy")
-        self._clip_combo.addItem("关闭剪贴板监听（仅浏览器右键与快捷键）", "off")
-        c_idx = self._clip_combo.findData(self._config.clipboard_mode)
-        if c_idx >= 0:
-            self._clip_combo.setCurrentIndex(c_idx)
-        form.addRow("剪贴板触发:", self._clip_combo)
+        # Right-click floating '译' icon trigger (sole quick-invoke trigger)
+        self._right_click_check = QCheckBox(
+            "选中文字后右键单击弹出「译」图标，点击图标再翻译",
+            tab,
+        )
+        self._right_click_check.setChecked(self._config.mouse_trigger_mode != "off")
+        form.addRow("快捷调用:", self._right_click_check)
 
         # Theme
         self._theme_combo = QComboBox(tab)
@@ -133,12 +131,6 @@ class SettingsDialog(QDialog):
         self._blur_check = QCheckBox("未固定时，点击弹窗外部自动隐藏", tab)
         self._blur_check.setChecked(self._config.auto_hide_on_blur)
         form.addRow("自动隐藏:", self._blur_check)
-
-        # Windows global hotkey
-        self._hotkey_edit = QLineEdit(tab)
-        self._hotkey_edit.setText(self._config.win_global_hotkey)
-        self._hotkey_edit.setPlaceholderText("例如 Alt+T 或 Ctrl+Alt+T（Windows 生效）")
-        form.addRow("全局快捷键:", self._hotkey_edit)
 
         # Autostart at login
         self._autostart_check = QCheckBox("开机自动在后台启动", tab)
@@ -235,13 +227,15 @@ class SettingsDialog(QDialog):
         self._config.provider = self._provider_combo.currentData()
         self._config.source_lang = self._source_combo.currentData()
         self._config.target_lang = self._target_combo.currentData()
-        self._config.clipboard_mode = self._clip_combo.currentData()
+        self._config.clipboard_mode = "off"
+        self._config.mouse_trigger_mode = (
+            "right_click_menu" if self._right_click_check.isChecked() else "off"
+        )
         self._config.theme = self._theme_combo.currentData()
         self._config.enable_wiktionary = self._wikt_check.isChecked()
         self._config.enable_word_dict = self._word_dict_check.isChecked()
         self._config.auto_llm_for_unconventional = self._auto_llm_check.isChecked()
         self._config.auto_hide_on_blur = self._blur_check.isChecked()
-        self._config.win_global_hotkey = self._hotkey_edit.text().strip() or "Alt+T"
         self._config.autostart = self._autostart_check.isChecked()
         self._config.http_port = self._port_spin.value()
         self._config.llm_profiles = self._profiles_copy

@@ -18,6 +18,7 @@ a = Analysis(
         "PyQt5.sip",
         "sqlite3",
         "desk_translate.history",
+        "desk_translate.mouse_trigger",
         "desk_translate.translators.google",
         "desk_translate.translators.bing",
         "desk_translate.translators.mymemory",

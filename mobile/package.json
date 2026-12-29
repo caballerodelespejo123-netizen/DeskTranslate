@@ -1,6 +1,6 @@
 {
   "name": "desktranslate-mobile",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "DeskTranslate Android & iOS companion app with Hanzi readings, sourced dictionaries, local DB, export, and selective cleanup",
   "private": true,
   "scripts": {

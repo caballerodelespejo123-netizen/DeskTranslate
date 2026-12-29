@@ -203,7 +203,8 @@ class AppConfig:
     auto_llm_for_unconventional: bool = True
     active_llm_profile_id: str = "deepseek-chat"
     llm_profiles: list[LLMModelProfile] = field(default_factory=default_llm_profiles)
-    clipboard_mode: str = "double_copy"  # "off", "double_copy", "single_copy"
+    clipboard_mode: str = "off"
+    mouse_trigger_mode: str = "right_click_menu"  # "right_click_menu" or "off"
     double_copy_interval_ms: int = 700
     win_global_hotkey: str = "Alt+T"
     autostart: bool = False

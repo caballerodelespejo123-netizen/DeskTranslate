@@ -1003,6 +1003,26 @@ class TestServerAndUI(unittest.TestCase):
         self.assertTrue(mods & WindowsGlobalHotkey.MOD_ALT)
         self.assertEqual(vk, ord("T"))
 
+    def test_mouse_trigger_caps_and_quick_pill(self) -> None:
+        from desk_translate.mouse_trigger import _BTN_LEFT, _BTN_RIGHT, _caps_has_key
+        from desk_translate.ui.quick_pill import QuickTranslatePill
+
+        # Bitmask with BTN_LEFT (272) and BTN_RIGHT (273) set: (1<<272)|(1<<273) = 0x30000 << 256
+        mask_64 = "30000 0 0 0 0"
+        self.assertTrue(_caps_has_key(mask_64, _BTN_LEFT))
+        self.assertTrue(_caps_has_key(mask_64, _BTN_RIGHT))
+        self.assertFalse(_caps_has_key("0 0 0 0 0", _BTN_RIGHT))
+
+        pill = QuickTranslatePill(theme="light")
+        captured: list[str] = []
+        pill.translate_requested.connect(captured.append)
+        pill.show_for_text("ephemeral", timeout_ms=5000)
+        self.assertEqual(pill._action_btn.text(), "译")
+        self.assertIn("ephemeral", pill._action_btn.toolTip())
+        pill._on_clicked()
+        self.assertEqual(captured, ["ephemeral"])
+        pill.close()
+
 
 if __name__ == "__main__":
     unittest.main()

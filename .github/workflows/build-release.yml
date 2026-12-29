@@ -215,6 +215,7 @@ jobs:
             gh release create "$TAG" release-assets/* \
               --title "DeskTranslate ${TAG}" \
               --notes "DeskTranslate ${TAG} 多平台发布版（Linux .deb / 便携包 / 独立二进制、Android .apk、iOS .ipa、Windows 11 .zip）：
+- 跨应用桌面右键悬浮「译」快捷翻译：选中文本后右键单击，光标旁无闪烁弹出 28×28 蓝色「译」图标，点击即翻（精简去除其他多余自动触发方式，支持 GNOME Wayland 精准光标定位）
 - 全新霜白极简双栏工作台 UI（支持浅色/深色一键切换、可折叠侧边栏与内置词库视图）
 - 汉字拼音（含多音字辨析、注音、异体字）与《现代汉语规范词典》/ 中英文维基词典权威释义
 - 全语种词汇释义显式标明词典来源与可点击原词条链接
