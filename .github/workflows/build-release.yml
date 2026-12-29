@@ -208,16 +208,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          REPO="${GITHUB_REPOSITORY}"
           ls -lh release-assets/
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
+          cat > release_notes.md << EOF
+          DeskTranslate ${TAG} 多平台发布版（Linux .deb / 便携包 / 独立二进制、Android .apk、iOS .ipa、Windows 11 .zip）：
+
+          - 跨应用桌面右键悬浮「译」快捷翻译：选中文本后右键单击，光标旁无闪烁弹出 28×28 蓝色「译」图标，点击即翻（精简去除其他多余自动触发方式，支持 GNOME Wayland 精准光标定位）
+          - 全新霜白极简双栏工作台 UI（支持浅色/深色一键切换、可折叠侧边栏与内置词库视图）
+          - 汉字拼音（含多音字辨析、注音、异体字）与《现代汉语规范词典》/ 中英文维基词典权威释义
+          - 全语种词汇释义显式标明词典来源与可点击原词条链接
+          - 本地 SQLite 查词数据库，支持手动勾选清理、批量清理及 Markdown / CSV / JSON / .db 多格式导出
+          EOF
+          sed -i 's/^          //' release_notes.md
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
           else
             gh release create "$TAG" release-assets/* \
+              --repo "$REPO" \
               --title "DeskTranslate ${TAG}" \
-              --notes "DeskTranslate ${TAG} 多平台发布版（Linux .deb / 便携包 / 独立二进制、Android .apk、iOS .ipa、Windows 11 .zip）：
-- 跨应用桌面右键悬浮「译」快捷翻译：选中文本后右键单击，光标旁无闪烁弹出 28×28 蓝色「译」图标，点击即翻（精简去除其他多余自动触发方式，支持 GNOME Wayland 精准光标定位）
-- 全新霜白极简双栏工作台 UI（支持浅色/深色一键切换、可折叠侧边栏与内置词库视图）
-- 汉字拼音（含多音字辨析、注音、异体字）与《现代汉语规范词典》/ 中英文维基词典权威释义
-- 全语种词汇释义显式标明词典来源与可点击原词条链接
-- 本地 SQLite 查词数据库，支持手动勾选清理、批量清理及 Markdown / CSV / JSON / .db 多格式导出"
+              --notes-file release_notes.md
           fi
