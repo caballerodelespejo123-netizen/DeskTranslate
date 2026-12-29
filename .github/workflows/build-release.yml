@@ -56,7 +56,7 @@ jobs:
             dist/DeskTranslate-Linux-*.tar.gz
 
   build-android:
-    name: Build Android (.apk)
+    name: Build Android (.apk) & iOS Project Bundle
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -73,12 +73,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install mobile dependencies and sync Android
+      - name: Install mobile dependencies and sync Android & iOS web assets
         working-directory: mobile
         run: |
           npm install --no-audit --no-fund
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
+          if [ -d ios ]; then npx cap copy ios; fi
 
       - name: Compile Android APK
         working-directory: mobile/android
@@ -88,15 +89,104 @@ jobs:
           mkdir -p ../../dist
           cp app/build/outputs/apk/debug/app-debug.apk ../../dist/DeskTranslate-Android.apk
 
-      - name: Upload Android APK artifact
+      - name: Package iOS Xcode Project Archive
+        run: |
+          mkdir -p dist
+          zip -qry dist/DeskTranslate-iOS-XcodeProject.zip mobile/ios mobile/www mobile/package.json mobile/capacitor.config.json
+
+      - name: Upload Android APK & iOS Xcode Project artifacts
         uses: actions/upload-artifact@v4
         with:
           name: DeskTranslate-Android
-          path: dist/DeskTranslate-Android.apk
+          path: |
+            dist/DeskTranslate-Android.apk
+            dist/DeskTranslate-iOS-XcodeProject.zip
+
+  build-win11:
+    name: Build Windows 11 (.exe + ZIP)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+
+      - name: Build DeskTranslate.exe
+        run: pyinstaller --clean --noconfirm DeskTranslate.spec
+
+      - name: Package Win11 Release ZIP
+        shell: pwsh
+        run: |
+          $rel = "dist/DeskTranslate-Win11"
+          New-Item -ItemType Directory -Force -Path $rel | Out-Null
+          Copy-Item "dist/DeskTranslate.exe" "$rel/"
+          Copy-Item -Recurse "browser_extension" "$rel/browser_extension"
+          Copy-Item "README.md" "$rel/README.md"
+          Compress-Archive -Path "$rel/*" -DestinationPath "dist/DeskTranslate-Win11.zip" -Force
+
+      - name: Upload DeskTranslate-Win11.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskTranslate-Win11
+          path: dist/DeskTranslate-Win11.zip
+
+  publish-release:
+    name: Publish GitHub Release (Linux, Android, Win11, iOS Project)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-linux, build-android, build-win11 ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          REPO="${GITHUB_REPOSITORY}"
+          ls -lh release-assets/
+          cat > release_notes.md << EOF
+          DeskTranslate ${TAG} 多平台发布版（Linux .deb / 便携包 / 独立二进制、Android .apk、Windows 11 .zip、iOS 工程包/IPA）：
+
+          - 跨应用桌面右键悬浮「译」快捷翻译：选中文本后右键单击，光标旁无闪烁弹出 28×28 蓝色「译」图标，点击即翻（精简去除其他多余自动触发方式，支持 GNOME Wayland 精准光标定位）
+          - 全新霜白极简双栏工作台 UI（支持浅色/深色一键切换、可折叠侧边栏与内置词库视图）
+          - 汉字拼音（含多音字辨析、注音、异体字）与《现代汉语规范词典》/ 中英文维基词典权威释义
+          - 全语种词汇释义显式标明词典来源与可点击原词条链接
+          - 本地 SQLite 查词数据库，支持手动勾选清理、批量清理及 Markdown / CSV / JSON / .db 多格式导出
+          EOF
+          sed -i 's/^          //' release_notes.md
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --title "DeskTranslate ${TAG}" --notes-file release_notes.md
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$REPO" \
+              --title "DeskTranslate ${TAG}" \
+              --notes-file release_notes.md
+          fi
 
   build-ios:
     name: Build iOS (.ipa unsigned)
-    runs-on: macos-latest
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -150,81 +240,18 @@ jobs:
           name: DeskTranslate-iOS
           path: dist/DeskTranslate-iOS-unsigned.ipa
 
-  build-win11:
-    name: Build Windows 11 (.exe + ZIP)
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
-
-      - name: Run unit tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover -s tests -v
-
-      - name: Build DeskTranslate.exe
-        run: pyinstaller --clean --noconfirm DeskTranslate.spec
-
-      - name: Package Win11 Release ZIP
-        shell: pwsh
-        run: |
-          $rel = "dist/DeskTranslate-Win11"
-          New-Item -ItemType Directory -Force -Path $rel | Out-Null
-          Copy-Item "dist/DeskTranslate.exe" "$rel/"
-          Copy-Item -Recurse "browser_extension" "$rel/browser_extension"
-          Copy-Item "README.md" "$rel/README.md"
-          Compress-Archive -Path "$rel/*" -DestinationPath "dist/DeskTranslate-Win11.zip" -Force
-
-      - name: Upload DeskTranslate-Win11.zip artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: DeskTranslate-Win11
-          path: dist/DeskTranslate-Win11.zip
-
-  publish-release:
-    name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ build-linux, build-android, build-ios, build-win11 ]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Create or update GitHub Release
+      - name: Attach iOS IPA to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           REPO="${GITHUB_REPOSITORY}"
-          ls -lh release-assets/
-          cat > release_notes.md << EOF
-          DeskTranslate ${TAG} 多平台发布版（Linux .deb / 便携包 / 独立二进制、Android .apk、iOS .ipa、Windows 11 .zip）：
-
-          - 跨应用桌面右键悬浮「译」快捷翻译：选中文本后右键单击，光标旁无闪烁弹出 28×28 蓝色「译」图标，点击即翻（精简去除其他多余自动触发方式，支持 GNOME Wayland 精准光标定位）
-          - 全新霜白极简双栏工作台 UI（支持浅色/深色一键切换、可折叠侧边栏与内置词库视图）
-          - 汉字拼音（含多音字辨析、注音、异体字）与《现代汉语规范词典》/ 中英文维基词典权威释义
-          - 全语种词汇释义显式标明词典来源与可点击原词条链接
-          - 本地 SQLite 查词数据库，支持手动勾选清理、批量清理及 Markdown / CSV / JSON / .db 多格式导出
-          EOF
-          sed -i 's/^          //' release_notes.md
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
+            gh release upload "$TAG" dist/DeskTranslate-iOS-unsigned.ipa --repo "$REPO" --clobber
           else
-            gh release create "$TAG" release-assets/* \
+            gh release create "$TAG" dist/DeskTranslate-iOS-unsigned.ipa \
               --repo "$REPO" \
               --title "DeskTranslate ${TAG}" \
-              --notes-file release_notes.md
+              --notes "DeskTranslate ${TAG} iOS IPA"
           fi
