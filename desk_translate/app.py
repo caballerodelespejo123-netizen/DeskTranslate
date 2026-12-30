@@ -9,7 +9,7 @@ import sys
 import time
 
 from PyQt5.QtCore import QTimer
-from PyQt5.QtGui import QClipboard
+from PyQt5.QtGui import QClipboard, QCursor
 from PyQt5.QtWidgets import QAction, QActionGroup, QApplication, QMenu, QSystemTrayIcon
 
 from . import __app_name__, __version__
@@ -26,7 +26,6 @@ from .ui import (
     TranslatePopup,
     create_app_icon,
 )
-from .win_hotkey import WindowsGlobalHotkey
 
 
 def read_primary_selection_text(clipboard: QClipboard) -> str:
@@ -74,7 +73,9 @@ class DeskTranslateApp:
         self._suppressed_copy_text: str | None = None
         self._sel_seq: int = 0
         self._last_sel_text: str = ""
+        self._last_sel_time: float = 0.0
         self._last_left_release_time: float = 0.0
+        self._win_pending_right_click_until: float = 0.0
         self._last_handled_sel_seq: int = -1
         self._last_handled_sel_text: str = ""
         self._mouse_listener: GlobalMouseListener | None = None
@@ -174,6 +175,7 @@ class DeskTranslateApp:
             on_left_pressed=self._on_global_left_pressed,
             on_left_released=self._on_global_left_released,
             on_right_clicked=self._on_global_right_clicked,
+            on_selection_captured=self._on_win_selection_captured,
         )
         if listener.start():
             self._mouse_listener = listener
@@ -181,7 +183,10 @@ class DeskTranslateApp:
     def _is_cursor_inside_own_ui(self) -> bool:
         if self.popup.isVisible() and self.popup.isActiveWindow():
             return True
-        if self.quick_pill.isVisible() and self.quick_pill.underMouse():
+        if self.quick_pill.isVisible() and (
+            self.quick_pill.underMouse()
+            or (IS_WINDOWS and self.quick_pill.frameGeometry().contains(QCursor.pos()))
+        ):
             return True
         return False
 
@@ -194,6 +199,7 @@ class DeskTranslateApp:
         if cleaned != self._last_sel_text or from_selection_event:
             self._last_sel_text = cleaned
             self._sel_seq += 1
+            self._last_sel_time = time.monotonic()
             return True
         return False
 
@@ -203,13 +209,32 @@ class DeskTranslateApp:
         text = read_primary_selection_text(self._clipboard)
         self._record_fresh_selection(text, from_selection_event=True)
 
+    def _on_win_selection_captured(self, text: str) -> None:
+        """Receives freshly captured Windows 11 drag/double-click selection from background worker."""
+        if not self._record_fresh_selection(text, from_selection_event=True):
+            return
+        # If the user already right-clicked just milliseconds ago while capture was in flight, show '译' now
+        if (
+            self.config.mouse_trigger_mode != "off"
+            and time.monotonic() <= self._win_pending_right_click_until
+            and not self._is_cursor_inside_own_ui()
+        ):
+            self._win_pending_right_click_until = 0.0
+            self._last_handled_sel_text = self._last_sel_text
+            self._last_handled_sel_seq = self._sel_seq
+            self.quick_pill.show_for_text(self._last_sel_text)
+
     def _on_global_left_pressed(self) -> None:
         if self.quick_pill.isVisible():
             # Allow click on the '译' button to complete; hide if clicked elsewhere
             QTimer.singleShot(
                 140,
                 lambda: self.quick_pill.hide()
-                if self.quick_pill.isVisible() and not self.quick_pill.underMouse()
+                if self.quick_pill.isVisible()
+                and not (
+                    self.quick_pill.underMouse()
+                    or (IS_WINDOWS and self.quick_pill.frameGeometry().contains(QCursor.pos()))
+                )
                 else None,
             )
 
@@ -233,12 +258,22 @@ class DeskTranslateApp:
             return
 
         if IS_WINDOWS:
-            if (time.monotonic() - self._last_left_release_time) > 10.0:
+            now = time.monotonic()
+            # Use the exact text captured right after the user's drag/double-click (never stale clipboard!)
+            has_fresh = (
+                bool(self._last_sel_text)
+                and (now - self._last_sel_time) <= 15.0
+                and (
+                    self._last_sel_text != self._last_handled_sel_text
+                    or self._sel_seq != self._last_handled_sel_seq
+                )
+            )
+            if not has_fresh:
+                # If the user right-clicked very fast right after releasing drag, wait briefly for capture signal
+                if (now - self._last_left_release_time) <= 0.6:
+                    self._win_pending_right_click_until = now + 0.45
                 return
-            WindowsGlobalHotkey._simulate_copy()
-            text = self._clipboard.text(QClipboard.Clipboard).strip()
-            if not text or len(text) > 2000 or text == self._last_handled_sel_text:
-                return
+            text = self._last_sel_text
         else:
             text = read_primary_selection_text(self._clipboard)
             if not text or len(text) > 2000:

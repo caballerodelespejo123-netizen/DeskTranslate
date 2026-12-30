@@ -710,8 +710,10 @@ class TranslatePopup(QWidget):
             auto_llm_for_unconventional=self._config.auto_llm_for_unconventional,
             timeout=self._config.request_timeout,
         )
-        worker.finished_result.connect(self._on_translation_done)
-        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
+        worker.finished_result.connect(self._on_translation_done, Qt.QueuedConnection)
+        worker.finished.connect(
+            lambda w=worker: self._cleanup_worker(w), Qt.QueuedConnection
+        )
         self._workers.append(worker)
         worker.start()
 
@@ -742,21 +744,24 @@ class TranslatePopup(QWidget):
                     )
             if not saved_sources and result.provider_name:
                 saved_sources.append(result.provider_name)
-            self._history.add(
-                HistoryRecord(
-                    source_text=result.source_text,
-                    translated_text=result.translated_text,
-                    phonetic=result.phonetic,
-                    detected_lang=result.detected_lang,
-                    target_lang=result.target_lang,
-                    provider_name=result.provider_name,
-                    is_word=result.is_word,
-                    is_ancient=result.is_ancient,
-                    sources=" / ".join(saved_sources),
-                    definitions=saved_defs[:10],
+            try:
+                self._history.add(
+                    HistoryRecord(
+                        source_text=result.source_text,
+                        translated_text=result.translated_text,
+                        phonetic=result.phonetic,
+                        detected_lang=result.detected_lang,
+                        target_lang=result.target_lang,
+                        provider_name=result.provider_name,
+                        is_word=result.is_word,
+                        is_ancient=result.is_ancient,
+                        sources=" / ".join(saved_sources),
+                        definitions=saved_defs[:10],
+                    )
                 )
-            )
-            self._refresh_sidebar_stats()
+                self._refresh_sidebar_stats()
+            except Exception:
+                pass
         self._update_star_icon()
         self._render_result(result)
 

@@ -1004,7 +1004,15 @@ class TestServerAndUI(unittest.TestCase):
         self.assertEqual(vk, ord("T"))
 
     def test_mouse_trigger_caps_and_quick_pill(self) -> None:
-        from desk_translate.mouse_trigger import _BTN_LEFT, _BTN_RIGHT, _caps_has_key
+        import ctypes
+        import sys
+
+        from desk_translate.mouse_trigger import (
+            _BTN_LEFT,
+            _BTN_RIGHT,
+            _caps_has_key,
+            is_selection_gesture,
+        )
         from desk_translate.ui.quick_pill import QuickTranslatePill
 
         # Bitmask with BTN_LEFT (272) and BTN_RIGHT (273) set: (1<<272)|(1<<273) = 0x30000 << 256
@@ -1012,6 +1020,27 @@ class TestServerAndUI(unittest.TestCase):
         self.assertTrue(_caps_has_key(mask_64, _BTN_LEFT))
         self.assertTrue(_caps_has_key(mask_64, _BTN_RIGHT))
         self.assertFalse(_caps_has_key("0 0 0 0 0", _BTN_RIGHT))
+
+        # Windows 11 selection gesture detection: drag, double-click, ignore ordinary single click
+        self.assertTrue(is_selection_gesture((100, 100), (160, 102), None, 0.0, 1.0))  # drag
+        self.assertFalse(is_selection_gesture((100, 100), (102, 101), None, 0.0, 1.0))  # single click
+        self.assertTrue(
+            is_selection_gesture((100, 100), (101, 100), (100, 100), 1.0, 1.25)  # double click
+        )
+        self.assertFalse(
+            is_selection_gesture((100, 100), (101, 100), (100, 100), 1.0, 2.0)  # slow second click
+        )
+
+        # Verify Win64 SendInput INPUT struct size & live Win32 API bindings on Windows CI
+        if sys.platform == "win32":
+            from desk_translate.mouse_trigger import _Win32API
+
+            api = _Win32API()
+            if ctypes.sizeof(ctypes.c_void_p) == 8:
+                self.assertEqual(ctypes.sizeof(api.INPUT), 40)
+            self.assertIsInstance(api.is_key_down(api.VK_LBUTTON), bool)
+            self.assertEqual(len(api.cursor_pos()), 2)
+            self.assertGreaterEqual(api.foreground_pid(), 0)
 
         pill = QuickTranslatePill(theme="light")
         captured: list[str] = []

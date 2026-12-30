@@ -97,7 +97,9 @@ class QuickTranslatePill(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self._pending_text = ""
-        self._probe = WaylandCursorProbe()
+        self._probe: WaylandCursorProbe | None = (
+            WaylandCursorProbe() if _needs_wayland_cursor_probe() else None
+        )
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
@@ -162,7 +164,10 @@ class QuickTranslatePill(QWidget):
 
     def probe_cursor_async(self, callback: Callable[[QPoint], None]) -> None:
         """Query the live pointer coordinate (works over native Wayland windows too)."""
-        self._probe.query_async(callback)
+        if self._probe is not None:
+            self._probe.query_async(callback)
+        else:
+            callback(QCursor.pos())
 
     def show_for_text(
         self,
@@ -181,8 +186,10 @@ class QuickTranslatePill(QWidget):
 
         if cursor_pos is not None:
             self._place_and_show(cursor_pos, timeout_ms)
-        else:
+        elif self._probe is not None:
             self._probe.query_async(lambda pos: self._place_and_show(pos, timeout_ms))
+        else:
+            self._place_and_show(QCursor.pos(), timeout_ms)
 
     def _place_and_show(self, cursor: QPoint, timeout_ms: int) -> None:
         self.adjustSize()

@@ -23,21 +23,21 @@
 
 ## 多平台打包与下载
 
-推送标签（如 `v1.4.1`）后，[.github/workflows/build-release.yml](.github/workflows/build-release.yml) 会自动在 GitHub Actions 构建并发布以下全部平台产物（可在仓库 **Releases** 或 **Actions → Artifacts** 直接下载）：
+推送标签（如 `v1.4.2`）后，[.github/workflows/build-release.yml](.github/workflows/build-release.yml) 会自动在 GitHub Actions 构建并发布以下全部平台产物（可在仓库 **Releases** 或 **Actions → Artifacts** 直接下载）：
 
 | 平台 | 安装包 / 产物 | 本地构建方式 |
 | --- | --- | --- |
-| **Linux (Ubuntu / Debian)** | `desktranslate_1.4.1_all.deb` | `bash scripts/build_linux.sh` |
-| **Linux (通用便携 / 独立版)** | `DeskTranslate-Linux-1.4.1.tar.gz` / `DeskTranslate-Linux-x86_64-standalone.tar.gz` | `bash scripts/build_linux.sh` / `pyinstaller DeskTranslate.spec` |
+| **Linux (Ubuntu / Debian)** | `desktranslate_1.4.2_all.deb` | `bash scripts/build_linux.sh` |
+| **Linux (通用便携 / 独立版)** | `DeskTranslate-Linux-1.4.2.tar.gz` / `DeskTranslate-Linux-x86_64-standalone.tar.gz` | `bash scripts/build_linux.sh` / `pyinstaller DeskTranslate.spec` |
 | **Android** | `DeskTranslate-Android.apk` | `cd mobile && npm install && npm run build:android` |
-| **iOS** | `DeskTranslate-iOS-unsigned.ipa`（支持 AltStore / SideStore / TrollStore / Sideloadly 侧载，或用 Xcode 打开 `mobile/ios/App` 真机签名） | GitHub Actions `macos-latest` 自动构建 / macOS Xcode |
+| **iOS** | `DeskTranslate-iOS-unsigned.ipa`（支持 AltStore / SideStore / TrollStore / Sideloadly 侧载，或用 Xcode 打开 `mobile/ios/App` 真机签名） | GitHub Actions `macos-15-intel` 自动构建 / macOS Xcode |
 | **Windows 11** | `DeskTranslate-Win11.zip`（含 `DeskTranslate.exe` + 浏览器扩展） | 双击 `build_win11.bat` 或 GitHub Actions `windows-latest` |
 
 ### Linux 快速安装与运行
 
 ```bash
 # 方式一：安装 .deb 包（Ubuntu / Debian）
-sudo apt install ./dist/desktranslate_1.4.1_all.deb
+sudo apt install ./dist/desktranslate_1.4.2_all.deb
 desktranslate --show
 
 # 方式二：源码直接运行

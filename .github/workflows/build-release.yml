@@ -165,6 +165,7 @@ jobs:
           cat > release_notes.md << EOF
           DeskTranslate ${TAG} 多平台发布版（Linux .deb / 便携包 / 独立二进制、Android .apk、Windows 11 .zip、iOS 工程包/IPA）：
 
+          - 修复 Windows 11 划词捕获错位（右键菜单吞掉 Ctrl+C 读到旧剪贴板）与首次翻译后卡死问题：移除易死锁的 WH_MOUSE_LL 钩子，改用 64 位安全的 GetAsyncKeyState 轮询 + 拖拽/双击即时 SendInput 捕获与序列号校验（保留原剪贴板、不阻塞主线程）
           - 跨应用桌面右键悬浮「译」快捷翻译：选中文本后右键单击，光标旁无闪烁弹出 28×28 蓝色「译」图标，点击即翻（精简去除其他多余自动触发方式，支持 GNOME Wayland 精准光标定位）
           - 全新霜白极简双栏工作台 UI（支持浅色/深色一键切换、可折叠侧边栏与内置词库视图）
           - 汉字拼音（含多音字辨析、注音、异体字）与《现代汉语规范词典》/ 中英文维基词典权威释义
