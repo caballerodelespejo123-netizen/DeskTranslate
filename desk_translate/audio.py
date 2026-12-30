@@ -110,7 +110,11 @@ class AudioPlayer:
         thread.start()
 
     def _log(self, msg: str) -> None:
-        print(f"[DeskTranslate Audio] {msg}", file=sys.stderr, flush=True)
+        if sys.stderr is not None:
+            try:
+                print(f"[DeskTranslate Audio] {msg}", file=sys.stderr, flush=True)
+            except Exception:
+                pass
 
     def _play_worker(
         self,

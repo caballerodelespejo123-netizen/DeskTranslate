@@ -1041,6 +1041,8 @@ class TestServerAndUI(unittest.TestCase):
             self.assertIsInstance(api.is_key_down(api.VK_LBUTTON), bool)
             self.assertEqual(len(api.cursor_pos()), 2)
             self.assertGreaterEqual(api.foreground_pid(), 0)
+            self.assertGreaterEqual(api.cursor_window_pid(), 0)
+            self.assertIsInstance(api.is_own_process_active(os.getpid()), bool)
 
         pill = QuickTranslatePill(theme="light")
         captured: list[str] = []
@@ -1051,6 +1053,125 @@ class TestServerAndUI(unittest.TestCase):
         pill._on_clicked()
         self.assertEqual(captured, ["ephemeral"])
         pill.close()
+
+    def test_vocab_language_categories_and_post_translate_nav(self) -> None:
+        import time
+
+        from desk_translate.history import (
+            HistoryRecord,
+            HistoryStore,
+            classify_record_language,
+        )
+        from desk_translate.ui.history_dialog import HistoryDialog
+
+        # 1. Language normalization across engine formats (ISO codes, locales, Chinese/English names, ancient)
+        self.assertEqual(classify_record_language("zh-CN"), ("zh", "中文 / 汉字"))
+        self.assertEqual(classify_record_language("zh-TW"), ("zh", "中文 / 汉字"))
+        self.assertEqual(classify_record_language("简体中文"), ("zh", "中文 / 汉字"))
+        self.assertEqual(classify_record_language("en-US"), ("en", "英语"))
+        self.assertEqual(classify_record_language("ja"), ("ja", "日语"))
+        self.assertEqual(classify_record_language("ko"), ("ko", "韩语"))
+        self.assertEqual(classify_record_language("de"), ("de", "德语"))
+        self.assertEqual(classify_record_language("fr"), ("fr", "法语"))
+        self.assertEqual(classify_record_language("lzh"), ("ancient", "古文字 / 古典语"))
+        self.assertEqual(classify_record_language("古典拉丁语", is_ancient=True), ("ancient", "古文字 / 古典语"))
+        self.assertEqual(classify_record_language("", source_text="こんにちは"), ("ja", "日语"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = HistoryStore(Path(tmp) / "vocab.db")
+            samples = [
+                HistoryRecord(source_text="ephemeral", translated_text="短暂的", detected_lang="en", is_word=True, starred=True),
+                HistoryRecord(source_text="serendipity", translated_text="意外之喜", detected_lang="en-US", is_word=True, starred=True),
+                HistoryRecord(source_text="行", translated_text="walk / row", detected_lang="zh-CN", is_word=True, starred=True),
+                HistoryRecord(source_text="日本語", translated_text="日语", detected_lang="ja", is_word=True, starred=True),
+                HistoryRecord(source_text="Carpe diem", translated_text="把握当下", detected_lang="la", is_word=False, is_ancient=True, starred=True),
+                HistoryRecord(source_text="unstarred_de", translated_text="街道", detected_lang="de", is_word=True, starred=False),
+            ]
+            for rec in samples:
+                store.add(rec)
+
+            # Starred vocabulary language categories should exclude unstarred German word
+            vocab_cats = store.list_language_categories(starred_only=True)
+            cat_map = {cid: (lbl, cnt) for cid, lbl, cnt in vocab_cats}
+            self.assertEqual(cat_map["en"], ("英语", 2))
+            self.assertEqual(cat_map["zh"], ("中文 / 汉字", 1))
+            self.assertEqual(cat_map["ja"], ("日语", 1))
+            self.assertEqual(cat_map["ancient"], ("古文字 / 古典语", 1))
+            self.assertNotIn("de", cat_map)
+
+            # Filtering by lang_category merges 'en' and 'en-US'
+            en_vocab = store.list_records(starred_only=True, lang_category="en")
+            self.assertEqual({r.source_text for r in en_vocab}, {"ephemeral", "serendipity"})
+
+            # Grouped Markdown export contains language section headers
+            grouped_md = store.export_markdown(starred_only=True, group_by_lang=True)
+            self.assertIn("## 英语（2 条）", grouped_md)
+            self.assertIn("## 中文 / 汉字（1 条）", grouped_md)
+            self.assertIn("## 日语（1 条）", grouped_md)
+            self.assertIn("## 古文字 / 古典语（1 条）", grouped_md)
+
+            # HistoryDialog language category pills in '★ 生词本' tab filter cleanly
+            hdlg = HistoryDialog(store)
+            hdlg.set_tab(2)  # ★ 生词本
+            self.assertEqual(hdlg._table.rowCount(), 5)
+            self.assertIn("en", hdlg._panel._lang_chips)
+            self.assertIn("zh", hdlg._panel._lang_chips)
+            self.assertIn("ja", hdlg._panel._lang_chips)
+            hdlg.set_lang_category("en")
+            self.assertEqual(hdlg._table.rowCount(), 2)
+            hdlg.set_lang_category("ja")
+            self.assertEqual(hdlg._table.rowCount(), 1)
+            hdlg.set_lang_category("all")
+            self.assertEqual(hdlg._table.rowCount(), 5)
+            hdlg.close()
+
+            # TranslatePopup: async daemon translation completes cleanly and sidebar switches to 生词本 & 查词库 without freezing
+            cfg = AppConfig()
+            mgr = TranslationManager(cfg)
+            popup = TranslatePopup(cfg, mgr, history_store=store)
+            fake_res = TranslationResult(
+                source_text="bonjour",
+                translated_text="你好",
+                provider_id="google",
+                provider_name="Google 翻译",
+                detected_lang="fr",
+                target_lang="zh-CN",
+                is_word=True,
+                phonetic="/bɔ̃.ʒuʁ/",
+                word_entries=[
+                    WordEntry(part_of_speech="感叹词", definitions=["你好；早上好"], source="现代法汉汉法词典")
+                ],
+            )
+            with patch.object(mgr, "translate", return_value=fake_res):
+                popup.show_and_translate("bonjour", near_cursor=False)
+                deadline = time.monotonic() + 3.0
+                while popup._last_result is None and time.monotonic() < deadline:
+                    self._app.processEvents()
+                    time.sleep(0.01)
+
+            self.assertIsNotNone(popup._last_result)
+            self.assertEqual(popup._mode_badge.text(), "单词词典")
+            self.assertFalse(popup._dict_card.isHidden())
+
+            # Immediately switch from translation result -> 生词本 -> language filter -> 查词库 -> 翻译
+            popup._switch_nav("vocab")
+            self._app.processEvents()
+            self.assertEqual(popup._stack.currentIndex(), 1)
+            assert popup._history_panel is not None
+            self.assertEqual(popup._history_panel._tab_index, 2)
+            popup._history_panel.set_lang_category("en")
+            self.assertEqual(popup._history_panel._table.rowCount(), 2)
+
+            popup._switch_nav("history")
+            self._app.processEvents()
+            self.assertEqual(popup._stack.currentIndex(), 1)
+            self.assertEqual(popup._history_panel._tab_index, 0)
+            self.assertEqual(popup._history_panel._table.rowCount(), 7)  # 6 initial + bonjour
+
+            popup._switch_nav("translate")
+            self._app.processEvents()
+            self.assertEqual(popup._stack.currentIndex(), 0)
+            popup.close()
 
 
 if __name__ == "__main__":

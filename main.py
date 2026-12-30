@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import QApplication
 
 from desk_translate.app import DeskTranslateApp
 from desk_translate.config import AppConfig
+from desk_translate.platform_utils import install_exception_logging
 
 
 def _wake_existing_instance(config: AppConfig) -> bool:
@@ -26,6 +27,7 @@ def _wake_existing_instance(config: AppConfig) -> bool:
 
 
 def main() -> int:
+    install_exception_logging()
     # Enable crisp HiDPI scaling on Windows 11 (125% / 150% / 200% displays)
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)

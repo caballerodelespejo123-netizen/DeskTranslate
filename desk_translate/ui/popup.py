@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import html
+import threading
+import time
 from typing import Callable
 
-from PyQt5.QtCore import QEvent, QPoint, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt5.QtCore import QEvent, QPoint, Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QColor, QCursor, QDesktopServices, QKeyEvent, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
@@ -26,52 +28,15 @@ from PyQt5.QtWidgets import (
 from ..audio import AudioPlayer
 from ..config import SUPPORTED_LANGUAGES, TARGET_LANGUAGES, AppConfig
 from ..history import HistoryRecord, HistoryStore
+from ..platform_utils import (
+    IS_WINDOWS,
+    apply_windows_rounded_corners,
+    bring_windows_hwnd_to_front,
+)
 from ..translators import TranslationManager, TranslationResult
 from ..translators.base import WordEntry, is_hanzi_word
 from .history_dialog import HistoryPanel
 from .styles import get_theme_qss
-
-
-class _TranslateWorker(QThread):
-    finished_result = pyqtSignal(int, object)
-
-    def __init__(
-        self,
-        seq: int,
-        manager: TranslationManager,
-        text: str,
-        provider_id: str,
-        source_lang: str,
-        target_lang: str,
-        enable_word_dict: bool,
-        enable_wiktionary: bool,
-        auto_llm_for_unconventional: bool,
-        timeout: int,
-    ) -> None:
-        super().__init__()
-        self._seq = seq
-        self._manager = manager
-        self._text = text
-        self._provider_id = provider_id
-        self._source_lang = source_lang
-        self._target_lang = target_lang
-        self._enable_word_dict = enable_word_dict
-        self._enable_wiktionary = enable_wiktionary
-        self._auto_llm = auto_llm_for_unconventional
-        self._timeout = timeout
-
-    def run(self) -> None:
-        result = self._manager.translate(
-            text=self._text,
-            provider_id=self._provider_id,
-            source_lang=self._source_lang,
-            target_lang=self._target_lang,
-            enable_word_dict=self._enable_word_dict,
-            enable_wiktionary=self._enable_wiktionary,
-            auto_llm_for_unconventional=self._auto_llm,
-            timeout=self._timeout,
-        )
-        self.finished_result.emit(self._seq, result)
 
 
 class _SourceTextEdit(QPlainTextEdit):
@@ -99,6 +64,7 @@ class TranslatePopup(QWidget):
     llm_profile_changed = pyqtSignal(str)
     theme_changed = pyqtSignal(str)
     _audio_status_signal = pyqtSignal(str)
+    _translation_done_signal = pyqtSignal(int, object)
 
     def __init__(
         self,
@@ -107,11 +73,18 @@ class TranslatePopup(QWidget):
         history_store: HistoryStore | None = None,
         on_copy_suppress: Callable[[str], None] | None = None,
     ) -> None:
-        super().__init__(
-            None,
-            Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool,
+        # On Windows 11, avoid WS_EX_LAYERED (WA_TranslucentBackground) + QGraphicsDropShadowEffect
+        # and Qt.Tool: Qt 5.15 layered-window software blur freezes backing-store repaints when
+        # child cards expand or switch QStackedWidget pages. Use a native hardware-composited
+        # Qt.Window + Win11 DWM rounded corners (DWMWCP_ROUND) instead.
+        win_flags = (
+            Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+            if IS_WINDOWS
+            else Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool
         )
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        super().__init__(None, win_flags)
+        if not IS_WINDOWS:
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._config = config
         self._manager = manager
         self._history = history_store
@@ -121,27 +94,31 @@ class TranslatePopup(QWidget):
         self._sidebar_visible = True
         self._drag_pos: QPoint | None = None
         self._seq = 0
-        self._workers: list[_TranslateWorker] = []
         self._last_result: TranslationResult | None = None
         self._current_audio_map: dict[str, str] = {}
         self._suppress_combo_signals = False
+        self._suppress_auto_hide_until = 0.0
+        self._win_dwm_applied = False
         self._history_panel: HistoryPanel | None = None
 
-        self._audio_status_signal.connect(self._status_label_update)
+        self._audio_status_signal.connect(self._status_label_update, Qt.QueuedConnection)
+        self._translation_done_signal.connect(self._on_translation_done, Qt.QueuedConnection)
         self._build_ui()
         self.apply_config(config)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 14, 14, 14)
+        margin = 0 if IS_WINDOWS else 14
+        outer.setContentsMargins(margin, margin, margin, margin)
 
         self._card = QWidget(self)
         self._card.setObjectName("PopupCard")
-        shadow = QGraphicsDropShadowEffect(self._card)
-        shadow.setBlurRadius(30)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(15, 23, 42, 42))
-        self._card.setGraphicsEffect(shadow)
+        if not IS_WINDOWS:
+            shadow = QGraphicsDropShadowEffect(self._card)
+            shadow.setBlurRadius(30)
+            shadow.setOffset(0, 8)
+            shadow.setColor(QColor(15, 23, 42, 42))
+            self._card.setGraphicsEffect(shadow)
         outer.addWidget(self._card)
 
         card_layout = QVBoxLayout(self._card)
@@ -482,28 +459,32 @@ class TranslatePopup(QWidget):
 
     def _set_nav_active(self, active_btn: QPushButton) -> None:
         for btn in (self._nav_translate, self._nav_vocab, self._nav_history):
-            btn.setProperty("active", "true" if btn is active_btn else "false")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+            want = "true" if btn is active_btn else "false"
+            if btn.property("active") != want:
+                btn.setProperty("active", want)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+                btn.update()
 
     def _switch_nav(self, key: str) -> None:
         if key == "translate":
             self._stack.setCurrentIndex(0)
             self._set_nav_active(self._nav_translate)
+            self._sync_window_size()
         elif key == "vocab":
             if self._history_panel is not None:
-                self._history_panel.reload_all()
-                self._history_panel.set_tab(2)
+                self._history_panel.open_tab(2)
                 self._stack.setCurrentIndex(1)
                 self._set_nav_active(self._nav_vocab)
+                self._sync_window_size()
             else:
                 self.open_history_requested.emit()
         elif key == "history":
             if self._history_panel is not None:
-                self._history_panel.reload_all()
-                self._history_panel.set_tab(0)
+                self._history_panel.open_tab(0)
                 self._stack.setCurrentIndex(1)
                 self._set_nav_active(self._nav_history)
+                self._sync_window_size()
             else:
                 self.open_history_requested.emit()
 
@@ -533,11 +514,39 @@ class TranslatePopup(QWidget):
             f"SQLite 词库\n共 {st['total']} 条 · 收藏 {st['starred']}"
         )
 
+    def _target_window_width(self) -> int:
+        base_w = max(880, self._config.popup_width)
+        return base_w if self._sidebar_visible else max(680, base_w - 154)
+
+    def _target_window_height(self) -> int:
+        max_h = max(540, self._config.popup_max_height)
+        pad = 0 if IS_WINDOWS else 28
+        if self._stack.currentIndex() == 1:
+            return min(max_h, 580 + pad)
+        if not self._dict_card.isHidden():
+            return min(max_h, 585 + pad)
+        return min(max_h, 405 + pad)
+
+    def _sync_window_size(self) -> None:
+        w = self._target_window_width()
+        h = self._target_window_height()
+        self.setFixedWidth(w)
+        if self.height() != h or self.width() != w:
+            self.resize(w, h)
+        # Keep window inside current screen bounds when expanding vertically
+        if self.isVisible():
+            screen = QApplication.screenAt(self.pos()) or QApplication.primaryScreen()
+            if screen is not None:
+                geo = screen.availableGeometry()
+                nx = min(max(geo.left() + 6, self.x()), max(geo.left() + 6, geo.right() - w - 6))
+                ny = min(max(geo.top() + 6, self.y()), max(geo.top() + 6, geo.bottom() - h - 6))
+                if nx != self.x() or ny != self.y():
+                    self.move(nx, ny)
+
     def _toggle_sidebar(self) -> None:
         self._sidebar_visible = not self._sidebar_visible
         self._sidebar.setVisible(self._sidebar_visible)
-        base_w = max(760, self._config.popup_width)
-        self.setFixedWidth(base_w if self._sidebar_visible else max(620, base_w - 154))
+        self._sync_window_size()
 
     def _switch_theme(self, theme: str) -> None:
         if self._config.theme == theme:
@@ -563,10 +572,9 @@ class TranslatePopup(QWidget):
 
     def apply_config(self, config: AppConfig) -> None:
         self._config = config
-        self.setStyleSheet(get_theme_qss(config.theme))
-        base_w = max(760, config.popup_width)
-        self.setFixedWidth(base_w if self._sidebar_visible else max(620, base_w - 154))
-        self.setMaximumHeight(max(500, config.popup_max_height))
+        self.setStyleSheet(get_theme_qss(config.theme, native_window=IS_WINDOWS))
+        self.setMaximumHeight(max(540, config.popup_max_height))
+        self._sync_window_size()
         self._update_theme_buttons()
 
         self._suppress_combo_signals = True
@@ -599,6 +607,7 @@ class TranslatePopup(QWidget):
 
     def show_and_translate(self, text: str, near_cursor: bool = True) -> None:
         cleaned = text.strip()
+        self._suppress_auto_hide_until = time.monotonic() + 0.45
         self._switch_nav("translate")
         self._source_edit.setPlainText(cleaned)
         if near_cursor or not self.isVisible():
@@ -606,26 +615,32 @@ class TranslatePopup(QWidget):
         self.show()
         self.raise_()
         self.activateWindow()
+        if IS_WINDOWS:
+            bring_windows_hwnd_to_front(int(self.winId()))
         if cleaned:
             self._start_translation(cleaned)
         else:
             self._mode_badge.setText("翻译")
             self._dict_card.setVisible(False)
+            self._sync_window_size()
             self._result_view.setHtml(
                 "<p style='color:#94A3B8;'>请输入或选中需要翻译的汉字、单词、句子或古文字。</p>"
             )
             self._status_label.setText("等待输入")
 
     def show_empty(self) -> None:
+        self._suppress_auto_hide_until = time.monotonic() + 0.45
         self._switch_nav("translate")
         self._position_window(near_cursor=False)
         self.show()
         self.raise_()
         self.activateWindow()
+        if IS_WINDOWS:
+            bring_windows_hwnd_to_front(int(self.winId()))
         self._source_edit.setFocus()
 
     def _position_window(self, near_cursor: bool) -> None:
-        self.adjustSize()
+        self._sync_window_size()
         cursor = QCursor.pos()
         screen = QApplication.screenAt(cursor) or QApplication.primaryScreen()
         geo = screen.availableGeometry()
@@ -692,35 +707,37 @@ class TranslatePopup(QWidget):
         provider_id = self._provider_combo.currentData() or self._config.provider
         source_lang = self._source_combo.currentData() or self._config.source_lang
         target_lang = self._target_combo.currentData() or self._config.target_lang
+        enable_word_dict = self._config.enable_word_dict
+        enable_wiktionary = self._config.enable_wiktionary
+        auto_llm = self._config.auto_llm_for_unconventional
+        timeout = self._config.request_timeout
 
         self._status_label.setText("正在翻译...")
         self._result_view.setHtml(
             "<p style='color:#3B82F6; margin-top:6px;'>⏳ 正在查询翻译引擎与多源词典...</p>"
         )
 
-        worker = _TranslateWorker(
-            seq=seq,
-            manager=self._manager,
-            text=text,
-            provider_id=provider_id,
-            source_lang=source_lang,
-            target_lang=target_lang,
-            enable_word_dict=self._config.enable_word_dict,
-            enable_wiktionary=self._config.enable_wiktionary,
-            auto_llm_for_unconventional=self._config.auto_llm_for_unconventional,
-            timeout=self._config.request_timeout,
-        )
-        worker.finished_result.connect(self._on_translation_done, Qt.QueuedConnection)
-        worker.finished.connect(
-            lambda w=worker: self._cleanup_worker(w), Qt.QueuedConnection
-        )
-        self._workers.append(worker)
-        worker.start()
+        def _worker() -> None:
+            result = self._manager.translate(
+                text=text,
+                provider_id=provider_id,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                enable_word_dict=enable_word_dict,
+                enable_wiktionary=enable_wiktionary,
+                auto_llm_for_unconventional=auto_llm,
+                timeout=timeout,
+            )
+            try:
+                self._translation_done_signal.emit(seq, result)
+            except RuntimeError:
+                pass
 
-    def _cleanup_worker(self, worker: _TranslateWorker) -> None:
-        if worker in self._workers:
-            self._workers.remove(worker)
-        worker.deleteLater()
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name=f"DeskTranslateReq-{seq}",
+        ).start()
 
     def _on_translation_done(self, seq: int, result: TranslationResult) -> None:
         if seq != self._seq:
@@ -773,9 +790,12 @@ class TranslatePopup(QWidget):
             and self._history.is_starred(self._last_result.source_text)
         )
         self._star_btn.setText("★" if starred else "☆")
-        self._star_btn.setProperty("starred", "true" if starred else "false")
-        self._star_btn.style().unpolish(self._star_btn)
-        self._star_btn.style().polish(self._star_btn)
+        want = "true" if starred else "false"
+        if self._star_btn.property("starred") != want:
+            self._star_btn.setProperty("starred", want)
+            self._star_btn.style().unpolish(self._star_btn)
+            self._star_btn.style().polish(self._star_btn)
+            self._star_btn.update()
 
     def _toggle_star(self) -> None:
         if not self._history or not self._last_result or not self._last_result.source_text:
@@ -809,6 +829,7 @@ class TranslatePopup(QWidget):
         self._result_view.clear()
         self._dict_view.clear()
         self._dict_card.setVisible(False)
+        self._sync_window_size()
         self._last_result = None
         self._update_star_icon()
         self._status_label.setText("就绪")
@@ -847,6 +868,7 @@ class TranslatePopup(QWidget):
             self._mode_badge.setText("失败")
             self._status_label.setText(result.provider_name or "翻译失败")
             self._dict_card.setVisible(False)
+            self._sync_window_size()
             err = html.escape(result.error or "未知错误")
             self._result_view.setHtml(
                 f"<div style='color:#EF4444; line-height:1.6;'>"
@@ -1075,6 +1097,7 @@ class TranslatePopup(QWidget):
         else:
             self._dict_view.clear()
             self._dict_card.setVisible(False)
+        self._sync_window_size()
 
     def _copy_translation(self) -> None:
         if not self._last_result or not self._last_result.translated_text:
@@ -1099,12 +1122,21 @@ class TranslatePopup(QWidget):
             return
         super().keyPressEvent(event)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if IS_WINDOWS and not self._win_dwm_applied:
+            self._win_dwm_applied = apply_windows_rounded_corners(int(self.winId()))
+
     def changeEvent(self, event: QEvent) -> None:
         if (
             event.type() == QEvent.ActivationChange
             and not self.isActiveWindow()
             and self._config.auto_hide_on_blur
             and not self._pinned
+            and time.monotonic() >= self._suppress_auto_hide_until
+            and QApplication.activePopupWidget() is None
+            and QApplication.activeModalWidget() is None
+            and QApplication.activeWindow() is None
         ):
             self.hide()
         super().changeEvent(event)

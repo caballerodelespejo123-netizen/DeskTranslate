@@ -165,12 +165,14 @@ jobs:
           cat > release_notes.md << EOF
           DeskTranslate ${TAG} 多平台发布版（Linux .deb / 便携包 / 独立二进制、Android .apk、Windows 11 .zip、iOS 工程包/IPA）：
 
-          - 修复 Windows 11 划词捕获错位（右键菜单吞掉 Ctrl+C 读到旧剪贴板）与首次翻译后卡死问题：移除易死锁的 WH_MOUSE_LL 钩子，改用 64 位安全的 GetAsyncKeyState 轮询 + 拖拽/双击即时 SendInput 捕获与序列号校验（保留原剪贴板、不阻塞主线程）
-          - 跨应用桌面右键悬浮「译」快捷翻译：选中文本后右键单击，光标旁无闪烁弹出 28×28 蓝色「译」图标，点击即翻（精简去除其他多余自动触发方式，支持 GNOME Wayland 精准光标定位）
-          - 全新霜白极简双栏工作台 UI（支持浅色/深色一键切换、可折叠侧边栏与内置词库视图）
-          - 汉字拼音（含多音字辨析、注音、异体字）与《现代汉语规范词典》/ 中英文维基词典权威释义
-          - 全语种词汇释义显式标明词典来源与可点击原词条链接
-          - 本地 SQLite 查词数据库，支持手动勾选清理、批量清理及 Markdown / CSV / JSON / .db 多格式导出
+          - 彻底修复 Windows 11 翻译单词后窗口卡死与无法切换「生词本 / 查词库」问题：
+            - Windows 11 改用原生硬件合成窗口 + DWM 原生圆角阴影（`DWMWA_WINDOW_CORNER_PREFERENCE`），彻底移除 Qt 5.15 `WA_TranslucentBackground` + `QGraphicsDropShadowEffect` 导致的分层窗口重绘死锁
+            - 改用纯守护线程 + `Qt.QueuedConnection` 异步信号与 SQLite WAL 模式，消除 `QThread` 与后台线程池卡顿
+            - 点击「译」图标后正确移交 Win11 前台焦点，并通过 `WindowFromPoint` 屏蔽自家窗口区域的后台 Ctrl+C 捕获，切换「生词本 / 查词库 / 设置」流畅无阻
+          - 新增生词本按语言类型分类功能（桌面端与移动端同步支持）：
+            - 顶部提供一键语言分类标签栏（如 `全部`、`英语`、`中文`、`日语`、`韩语`、`德语`、`法语`、`古文字` 等，带实时计数并同步下拉筛选与表格语言列）
+            - 支持按语言分类导出 Markdown 生词本与 CSV 语言分类列
+          - 跨应用桌面右键悬浮「译」快捷翻译、霜白极简双栏工作台、汉字读音与全语种来源标注、本地 SQLite 查词数据库与手动勾选清理
           EOF
           sed -i 's/^          //' release_notes.md
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then

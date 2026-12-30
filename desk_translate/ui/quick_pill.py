@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import Callable
 
 from PyQt5.QtCore import QPoint, QRect, Qt, QTimer, pyqtSignal
@@ -14,6 +15,10 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QWidget,
 )
+
+from ..platform_utils import apply_windows_rounded_corners
+
+_IS_WINDOWS = sys.platform == "win32"
 
 
 def _needs_wayland_cursor_probe() -> bool:
@@ -87,22 +92,24 @@ class QuickTranslatePill(QWidget):
     translate_requested = pyqtSignal(str)
 
     def __init__(self, theme: str = "light") -> None:
-        super().__init__(
-            None,
-            Qt.Tool
-            | Qt.FramelessWindowHint
-            | Qt.WindowStaysOnTopHint
-            | Qt.WindowDoesNotAcceptFocus,
-        )
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        # On Windows 11, omit Qt.WindowDoesNotAcceptFocus while keeping WA_ShowWithoutActivating:
+        # showing the '译' icon still never steals focus from the user's app, AND clicking it
+        # legitimately grants DeskTranslate foreground activation rights for TranslatePopup!
+        flags = Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+        if not _IS_WINDOWS:
+            flags |= Qt.WindowDoesNotAcceptFocus
+        super().__init__(None, flags)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        if not _IS_WINDOWS:
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._pending_text = ""
         self._probe: WaylandCursorProbe | None = (
             WaylandCursorProbe() if _needs_wayland_cursor_probe() else None
         )
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
+        margin = 0 if _IS_WINDOWS else 6
+        outer.setContentsMargins(margin, margin, margin, margin)
         outer.setSpacing(0)
 
         self._action_btn = QPushButton("译", self)
@@ -111,11 +118,12 @@ class QuickTranslatePill(QWidget):
         self._action_btn.setCursor(Qt.PointingHandCursor)
         self._action_btn.clicked.connect(self._on_clicked)
 
-        shadow = QGraphicsDropShadowEffect(self._action_btn)
-        shadow.setBlurRadius(12)
-        shadow.setOffset(0, 3)
-        shadow.setColor(QColor(15, 23, 42, 70))
-        self._action_btn.setGraphicsEffect(shadow)
+        if not _IS_WINDOWS:
+            shadow = QGraphicsDropShadowEffect(self._action_btn)
+            shadow.setBlurRadius(12)
+            shadow.setOffset(0, 3)
+            shadow.setColor(QColor(15, 23, 42, 70))
+            self._action_btn.setGraphicsEffect(shadow)
         outer.addWidget(self._action_btn)
 
         self._auto_hide_timer = QTimer(self)
@@ -125,40 +133,41 @@ class QuickTranslatePill(QWidget):
         self.apply_theme(theme)
 
     def apply_theme(self, theme: str) -> None:
+        radius = "0px" if _IS_WINDOWS else "8px"
         if theme == "dark":
             self.setStyleSheet(
-                """
-                QPushButton#QuickPillBtn {
+                f"""
+                QPushButton#QuickPillBtn {{
                     background-color: #2563EB;
                     color: #FFFFFF;
                     border: 1px solid #60A5FA;
-                    border-radius: 8px;
+                    border-radius: {radius};
                     font-family: "Inter", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
                     font-size: 13px;
                     font-weight: 700;
                     padding: 0px;
-                }
-                QPushButton#QuickPillBtn:hover {
+                }}
+                QPushButton#QuickPillBtn:hover {{
                     background-color: #3B82F6;
-                }
+                }}
                 """
             )
         else:
             self.setStyleSheet(
-                """
-                QPushButton#QuickPillBtn {
+                f"""
+                QPushButton#QuickPillBtn {{
                     background-color: #2563EB;
                     color: #FFFFFF;
-                    border: 1px solid #FFFFFF;
-                    border-radius: 8px;
+                    border: 1px solid #1D4ED8;
+                    border-radius: {radius};
                     font-family: "Inter", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
                     font-size: 13px;
                     font-weight: 700;
                     padding: 0px;
-                }
-                QPushButton#QuickPillBtn:hover {
+                }}
+                QPushButton#QuickPillBtn:hover {{
                     background-color: #1D4ED8;
-                }
+                }}
                 """
             )
 
@@ -208,6 +217,8 @@ class QuickTranslatePill(QWidget):
 
         self.move(x, y)
         self.show()
+        if _IS_WINDOWS:
+            apply_windows_rounded_corners(int(self.winId()))
         self.raise_()
         self._auto_hide_timer.start(timeout_ms)
 

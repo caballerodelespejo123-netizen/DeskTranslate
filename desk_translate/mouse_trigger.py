@@ -171,6 +171,9 @@ class _Win32API:
         self.user32.GetForegroundWindow.argtypes = []
         self.user32.GetForegroundWindow.restype = wintypes.HWND
 
+        self.user32.WindowFromPoint.argtypes = [POINT]
+        self.user32.WindowFromPoint.restype = wintypes.HWND
+
         self.user32.GetWindowThreadProcessId.argtypes = [
             wintypes.HWND,
             ctypes.POINTER(wintypes.DWORD),
@@ -229,6 +232,22 @@ class _Win32API:
         pid = self.wintypes.DWORD(0)
         self.user32.GetWindowThreadProcessId(hwnd, self.ctypes.byref(pid))
         return int(pid.value)
+
+    def cursor_window_pid(self) -> int:
+        """Return PID owning the top-level or child window directly under the cursor."""
+        pt = self.POINT()
+        if not self.user32.GetCursorPos(self.ctypes.byref(pt)):
+            return 0
+        hwnd = self.user32.WindowFromPoint(pt)
+        if not hwnd:
+            return 0
+        pid = self.wintypes.DWORD(0)
+        self.user32.GetWindowThreadProcessId(hwnd, self.ctypes.byref(pid))
+        return int(pid.value)
+
+    def is_own_process_active(self, own_pid: int) -> bool:
+        """Return True if DeskTranslate owns either the foreground window or the window under cursor."""
+        return self.foreground_pid() == own_pid or self.cursor_window_pid() == own_pid
 
     def any_modifier_down(self) -> bool:
         return any(
@@ -320,7 +339,7 @@ class _Win32API:
         returned, ignores Explorer file copies (CF_HDROP), and restores the user's
         previous plain-text clipboard so Ctrl+C contents are preserved.
         """
-        if self.foreground_pid() == own_pid:
+        if self.is_own_process_active(own_pid):
             return ""
         if self.any_modifier_down():
             return ""
@@ -529,7 +548,7 @@ class GlobalMouseListener:
                     now = time.monotonic()
                     self._signals.left_released.emit()
                     if (
-                        api.foreground_pid() != own_pid
+                        not api.is_own_process_active(own_pid)
                         and is_selection_gesture(
                             left_down_pos, up_pos, prev_up_pos, prev_up_time, now
                         )
@@ -545,11 +564,11 @@ class GlobalMouseListener:
                     prev_up_time = now
 
                 if not cur_right and prev_right:
-                    if api.foreground_pid() != own_pid:
+                    if not api.is_own_process_active(own_pid):
                         self._signals.right_clicked.emit()
 
                 if not cur_mid and prev_mid:
-                    if api.foreground_pid() != own_pid:
+                    if not api.is_own_process_active(own_pid):
                         self._signals.middle_clicked.emit()
 
                 prev_left = cur_left

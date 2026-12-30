@@ -45,10 +45,63 @@
     llmKey: localStorage.getItem('dt_llm_key') || '',
     lastResult: null,
     dbTab: 'all',
+    dbLangCategory: 'all',
     dbRecords: [],
     checkedKeys: new Set(),
     audioPlayer: null,
   };
+
+  const LANG_CATEGORY_META = [
+    ['en', '英语'],
+    ['zh', '中文 / 汉字'],
+    ['ja', '日语'],
+    ['ko', '韩语'],
+    ['de', '德语'],
+    ['fr', '法语'],
+    ['es', '西班牙语'],
+    ['ru', '俄语'],
+    ['el', '希腊语'],
+    ['ar', '阿拉伯语'],
+    ['it', '意大利语'],
+    ['pt', '葡萄牙语'],
+    ['ancient', '古文字 / 古典语'],
+    ['minority', '小语种'],
+    ['other', '其他语种'],
+  ];
+  const LANG_CATEGORY_LABELS = Object.fromEntries(LANG_CATEGORY_META);
+  const LANG_CATEGORY_RANK = Object.fromEntries(LANG_CATEGORY_META.map(([id], idx) => [id, idx]));
+  const ANCIENT_CODES = new Set(['lzh', 'la', 'grc', 'sa', 'pi', 'egy', 'sux', 'akk', 'txg', 'zkt', 'mnc', 'non', 'ang', 'got']);
+
+  function classifyLangCategory(detectedLang, sourceText = '', isAncient = false) {
+    if (isAncient) return ['ancient', LANG_CATEGORY_LABELS.ancient];
+    const raw = String(detectedLang || '').trim();
+    const low = raw.toLowerCase().replace(/_/g, '-');
+    if (!raw || low === 'auto') {
+      if (sourceText.trim()) {
+        const g = guessLang(sourceText.trim());
+        if (g && g !== 'auto') return classifyLangCategory(g, '', false);
+      }
+      return ['other', LANG_CATEGORY_LABELS.other];
+    }
+    if (ANCIENT_CODES.has(low) || /古|文言|拉丁|梵语|latin|classical|ancient|sanskrit/i.test(raw)) {
+      return ['ancient', LANG_CATEGORY_LABELS.ancient];
+    }
+    if (low === 'zh' || low.startsWith('zh-') || /中文|汉语|漢語|简体|繁体|chinese|mandarin/i.test(raw)) {
+      return ['zh', LANG_CATEGORY_LABELS.zh];
+    }
+    if (low === 'en' || low.startsWith('en-') || /英语|english/i.test(raw)) return ['en', LANG_CATEGORY_LABELS.en];
+    if (['ja', 'jp', 'jpn'].includes(low) || low.startsWith('ja-') || /日语|日本語|japanese/i.test(raw)) return ['ja', LANG_CATEGORY_LABELS.ja];
+    if (['ko', 'kr', 'kor'].includes(low) || low.startsWith('ko-') || /韩语|朝鲜语|korean/i.test(raw)) return ['ko', LANG_CATEGORY_LABELS.ko];
+    if (['de', 'deu', 'ger'].includes(low) || low.startsWith('de-') || /德语|deutsch|german/i.test(raw)) return ['de', LANG_CATEGORY_LABELS.de];
+    if (['fr', 'fra', 'fre'].includes(low) || low.startsWith('fr-') || /法语|français|french/i.test(raw)) return ['fr', LANG_CATEGORY_LABELS.fr];
+    if (['es', 'spa'].includes(low) || low.startsWith('es-') || /西班牙语|español|spanish/i.test(raw)) return ['es', LANG_CATEGORY_LABELS.es];
+    if (['ru', 'rus'].includes(low) || low.startsWith('ru-') || /俄语|russian/i.test(raw)) return ['ru', LANG_CATEGORY_LABELS.ru];
+    if (['el', 'ell'].includes(low) || /希腊语|greek/i.test(raw)) return ['el', LANG_CATEGORY_LABELS.el];
+    if (['ar', 'ara'].includes(low) || low.startsWith('ar-') || /阿拉伯语|arabic/i.test(raw)) return ['ar', LANG_CATEGORY_LABELS.ar];
+    if (['it', 'ita'].includes(low) || low.startsWith('it-') || /意大利语|italian/i.test(raw)) return ['it', LANG_CATEGORY_LABELS.it];
+    if (['pt', 'por'].includes(low) || low.startsWith('pt-') || /葡萄牙语|portuguese/i.test(raw)) return ['pt', LANG_CATEGORY_LABELS.pt];
+    return ['other', LANG_CATEGORY_LABELS.other];
+  }
 
   // ── Native Capacitor HTTP helper (falls back to fetch in browser preview) ──
   async function httpJson(url, options = {}) {
@@ -571,24 +624,39 @@
   function buildExport(records, fmt) {
     if (fmt === 'md') {
       const lines = [`# DeskTranslate 查词导出（共 ${records.length} 条）`, ''];
+      const groups = new Map();
       for (const r of records) {
-        const star = r.starred ? '★ ' : '';
-        const ph = r.phonetic ? ` \`${r.phonetic}\`` : '';
-        const src = r.sources ? ` · 来源：${r.sources}` : '';
-        lines.push(`- ${star}**${r.source_text}**${ph}：${r.translated_text}${src}`);
-        for (const d of (r.definitions || []).slice(0, 3)) {
-          const defs = (d.definitions || []).join('；');
-          if (defs) lines.push(`  - ${d.pos ? `\`${d.pos}\` ` : ''}${defs}${d.source ? ` _[${d.source}]_` : ''}`);
-        }
+        const [cid] = classifyLangCategory(r.detected_lang, r.source_text, r.is_ancient);
+        if (!groups.has(cid)) groups.set(cid, []);
+        groups.get(cid).push(r);
       }
-      return { name: 'desk_translate_words.md', mime: 'text/markdown;charset=utf-8', content: lines.join('\n') + '\n' };
+      const orderedCids = [...groups.keys()].sort(
+        (a, b) => groups.get(b).length - groups.get(a).length || (LANG_CATEGORY_RANK[a] ?? 99) - (LANG_CATEGORY_RANK[b] ?? 99)
+      );
+      for (const cid of orderedCids) {
+        const bucket = groups.get(cid);
+        lines.push(`## ${LANG_CATEGORY_LABELS[cid] || '其他语种'}（${bucket.length} 条）`, '');
+        for (const r of bucket) {
+          const star = r.starred ? '★ ' : '';
+          const ph = r.phonetic ? ` \`${r.phonetic}\`` : '';
+          const src = r.sources ? ` · 来源：${r.sources}` : '';
+          lines.push(`- ${star}**${r.source_text}**${ph}：${r.translated_text}${src}`);
+          for (const d of (r.definitions || []).slice(0, 3)) {
+            const defs = (d.definitions || []).join('；');
+            if (defs) lines.push(`  - ${d.pos ? `\`${d.pos}\` ` : ''}${defs}${d.source ? ` _[${d.source}]_` : ''}`);
+          }
+        }
+        lines.push('');
+      }
+      return { name: 'desk_translate_words.md', mime: 'text/markdown;charset=utf-8', content: lines.join('\n').trimEnd() + '\n' };
     }
     if (fmt === 'csv') {
       const csvEsc = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
-      const rows = [['原文', '读音/音标', '译文', '词典来源', '源语言', '目标语言', '收藏', '次数', '时间'].map(csvEsc).join(',')];
+      const rows = [['原文', '语言分类', '读音/音标', '译文', '词典来源', '源语言', '目标语言', '收藏', '次数', '时间'].map(csvEsc).join(',')];
       for (const r of records) {
+        const [, catLabel] = classifyLangCategory(r.detected_lang, r.source_text, r.is_ancient);
         rows.push([
-          r.source_text, r.phonetic, r.translated_text, r.sources, r.detected_lang, r.target_lang,
+          r.source_text, catLabel, r.phonetic, r.translated_text, r.sources, r.detected_lang, r.target_lang,
           r.starred ? '★' : '', r.query_count || 1, new Date(r.timestamp || Date.now()).toLocaleString(),
         ].map(csvEsc).join(','));
       }
@@ -828,6 +896,7 @@
   // ── Database View Logic ────────────────────────────────────────────────────
   function setDbTab(tab) {
     state.dbTab = tab;
+    state.dbLangCategory = 'all';
     document.querySelectorAll('.db-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
     refreshDbView();
   }
@@ -840,19 +909,49 @@
 
   async function refreshDbView() {
     const all = await dbApi.getAll();
-    // Populate language filter options
-    const langSel = $('db-lang-filter');
-    const prevLang = langSel.value;
-    const langs = [...new Set(all.map((r) => r.detected_lang).filter(Boolean))].sort();
-    langSel.innerHTML = '<option value="all">全部语言</option>' + langs.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
-    if (langs.includes(prevLang)) langSel.value = prevLang;
-
-    const q = $('db-search').value.trim().toLowerCase();
-    const langFilter = langSel.value;
-    const filtered = all.filter((r) => {
+    const tabRecords = all.filter((r) => {
       if (state.dbTab === 'words' && !r.is_word) return false;
       if (state.dbTab === 'starred' && !r.starred) return false;
-      if (langFilter !== 'all' && r.detected_lang !== langFilter) return false;
+      return true;
+    });
+
+    // Compute per-language category counts for the active tab (生词本 / 词汇 / 全部)
+    const catCounts = new Map();
+    for (const r of tabRecords) {
+      const [cid] = classifyLangCategory(r.detected_lang, r.source_text, r.is_ancient);
+      catCounts.set(cid, (catCounts.get(cid) || 0) + 1);
+    }
+    const orderedCats = [...catCounts.keys()].sort(
+      (a, b) => catCounts.get(b) - catCounts.get(a) || (LANG_CATEGORY_RANK[a] ?? 99) - (LANG_CATEGORY_RANK[b] ?? 99)
+    );
+    if (state.dbLangCategory !== 'all' && !catCounts.has(state.dbLangCategory)) {
+      state.dbLangCategory = 'all';
+    }
+
+    // Render language category pills + sync dropdown
+    const chipsEl = $('db-lang-chips');
+    const chipItems = [['all', `全部 (${tabRecords.length})`], ...orderedCats.map((cid) => [cid, `${LANG_CATEGORY_LABELS[cid] || '其他语种'} (${catCounts.get(cid)})`])];
+    chipsEl.innerHTML = chipItems
+      .map(([cid, label]) => `<button type="button" class="lang-chip${state.dbLangCategory === cid ? ' active' : ''}" data-cat="${esc(cid)}">${esc(label)}</button>`)
+      .join('');
+    chipsEl.querySelectorAll('.lang-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.dbLangCategory = btn.dataset.cat || 'all';
+        refreshDbView();
+      });
+    });
+
+    const langSel = $('db-lang-filter');
+    langSel.innerHTML = `<option value="all">全部语言 (${tabRecords.length})</option>` + orderedCats
+      .map((cid) => `<option value="${esc(cid)}">${esc(LANG_CATEGORY_LABELS[cid] || '其他语种')} (${catCounts.get(cid)})</option>`)
+      .join('');
+    langSel.value = state.dbLangCategory;
+
+    const q = $('db-search').value.trim().toLowerCase();
+    const langFilter = state.dbLangCategory;
+    const filtered = tabRecords.filter((r) => {
+      const [cid] = classifyLangCategory(r.detected_lang, r.source_text, r.is_ancient);
+      if (langFilter !== 'all' && cid !== langFilter) return false;
       if (q) {
         const hay = `${r.source_text} ${r.translated_text} ${r.phonetic} ${r.sources} ${JSON.stringify(r.definitions || [])}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -878,12 +977,15 @@
     $('db-list').innerHTML = filtered.map((r) => {
       const checked = state.checkedKeys.has(r.normKey) ? 'checked' : '';
       const timeStr = new Date(r.timestamp || Date.now()).toLocaleDateString();
+      const [, catLabel] = classifyLangCategory(r.detected_lang, r.source_text, r.is_ancient);
+      const shortLang = catLabel.split(' / ')[0];
       return `
         <div class="db-item" data-key="${esc(r.normKey)}">
           <input type="checkbox" class="db-chk" ${checked} aria-label="勾选 ${esc(r.source_text)}" />
           <div class="db-item-body">
             <div class="db-item-top">
               <span class="db-item-word">${r.starred ? '★ ' : ''}${esc(r.source_text)}</span>
+              <span class="lang-tag">${esc(shortLang)}</span>
               ${r.phonetic ? `<span class="db-item-ph">${esc(r.phonetic)}</span>` : ''}
             </div>
             <div class="db-item-trans">${esc(r.translated_text)}</div>
@@ -983,7 +1085,10 @@
       btn.addEventListener('click', () => setDbTab(btn.dataset.tab));
     });
     $('db-search').addEventListener('input', refreshDbView);
-    $('db-lang-filter').addEventListener('change', refreshDbView);
+    $('db-lang-filter').addEventListener('change', (e) => {
+      state.dbLangCategory = e.target.value || 'all';
+      refreshDbView();
+    });
 
     $('sel-all-btn').addEventListener('click', () => {
       state.dbRecords.forEach((r) => state.checkedKeys.add(r.normKey));

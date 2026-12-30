@@ -13,7 +13,100 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .config import ANCIENT_LANG_CODES, MINORITY_LANG_CODES
 from .platform_utils import get_config_dir
+from .translators.base import guess_source_lang
+
+
+LANG_CATEGORY_META: list[tuple[str, str]] = [
+    ("en", "英语"),
+    ("zh", "中文 / 汉字"),
+    ("ja", "日语"),
+    ("ko", "韩语"),
+    ("de", "德语"),
+    ("fr", "法语"),
+    ("es", "西班牙语"),
+    ("ru", "俄语"),
+    ("el", "希腊语"),
+    ("ar", "阿拉伯语"),
+    ("it", "意大利语"),
+    ("pt", "葡萄牙语"),
+    ("ancient", "古文字 / 古典语"),
+    ("minority", "小语种"),
+    ("other", "其他语种"),
+]
+_LANG_CATEGORY_LABELS: dict[str, str] = dict(LANG_CATEGORY_META)
+_LANG_CATEGORY_RANK: dict[str, int] = {
+    cat_id: idx for idx, (cat_id, _) in enumerate(LANG_CATEGORY_META)
+}
+_ANCIENT_KEYWORDS = (
+    "古", "文言", "拉丁", "梵语", "巴利", "西夏", "契丹", "满文", "女真",
+    "八思巴", "突厥", "粟特", "回鹘", "吐火罗", "喃字", "楔形", "圣书",
+    "卢恩", "哥特", "科普特", "吉兹", "腓尼基", "赫梯", "线形文字", "玛雅",
+    "latin", "classical", "ancient", "sanskrit", "pali", "old english",
+    "old norse", "old french", "egyptian", "sumerian", "akkadian",
+)
+_MINORITY_KEYWORDS = (
+    "克丘亚", "纳瓦特尔", "藏语", "蒙古", "巴斯克", "爱尔兰", "威尔士",
+    "毛利", "夏威夷", "亚述", "quechua", "nahuatl", "tibetan", "mongolian",
+    "basque", "irish", "welsh", "maori", "hawaiian",
+)
+
+
+def classify_record_language(
+    detected_lang: str,
+    source_text: str = "",
+    is_ancient: bool = False,
+) -> tuple[str, str]:
+    """Normalize any engine language code/name into a clean (category_id, chinese_label) pair."""
+    if is_ancient:
+        return ("ancient", _LANG_CATEGORY_LABELS["ancient"])
+
+    raw = (detected_lang or "").strip()
+    low = raw.lower().replace("_", "-")
+
+    if not raw or low == "auto":
+        if source_text.strip():
+            guessed = guess_source_lang(source_text.strip())
+            if guessed and guessed != "auto":
+                return classify_record_language(guessed, source_text="", is_ancient=False)
+        return ("other", _LANG_CATEGORY_LABELS["other"])
+
+    if low in ANCIENT_LANG_CODES or any(k in low or k in raw for k in _ANCIENT_KEYWORDS):
+        return ("ancient", _LANG_CATEGORY_LABELS["ancient"])
+    if low in MINORITY_LANG_CODES or any(k in low or k in raw for k in _MINORITY_KEYWORDS):
+        return ("minority", _LANG_CATEGORY_LABELS["minority"])
+
+    if (
+        low in ("zh", "zh-cn", "zh-tw", "zh-hans", "zh-hant")
+        or low.startswith("zh-")
+        or any(k in raw or k in low for k in ("中文", "汉语", "漢語", "简体", "繁体", "chinese", "mandarin"))
+    ):
+        return ("zh", _LANG_CATEGORY_LABELS["zh"])
+    if low == "en" or low.startswith("en-") or "英语" in raw or "english" in low:
+        return ("en", _LANG_CATEGORY_LABELS["en"])
+    if low in ("ja", "jp", "jpn") or low.startswith("ja-") or "日语" in raw or "日本語" in raw or "japanese" in low:
+        return ("ja", _LANG_CATEGORY_LABELS["ja"])
+    if low in ("ko", "kr", "kor") or low.startswith("ko-") or "韩语" in raw or "朝鲜语" in raw or "korean" in low:
+        return ("ko", _LANG_CATEGORY_LABELS["ko"])
+    if low in ("de", "deu", "ger") or low.startswith("de-") or "德语" in raw or "deutsch" in low or "german" in low:
+        return ("de", _LANG_CATEGORY_LABELS["de"])
+    if low in ("fr", "fra", "fre") or low.startswith("fr-") or "法语" in raw or "français" in low or "french" in low:
+        return ("fr", _LANG_CATEGORY_LABELS["fr"])
+    if low in ("es", "spa") or low.startswith("es-") or "西班牙语" in raw or "español" in low or "spanish" in low:
+        return ("es", _LANG_CATEGORY_LABELS["es"])
+    if low in ("ru", "rus") or low.startswith("ru-") or "俄语" in raw or "russian" in low:
+        return ("ru", _LANG_CATEGORY_LABELS["ru"])
+    if low in ("el", "ell", "gre") or low.startswith("el-") or "希腊语" in raw or "greek" in low:
+        return ("el", _LANG_CATEGORY_LABELS["el"])
+    if low in ("ar", "ara") or low.startswith("ar-") or "阿拉伯语" in raw or "arabic" in low:
+        return ("ar", _LANG_CATEGORY_LABELS["ar"])
+    if low in ("it", "ita") or low.startswith("it-") or "意大利语" in raw or "italian" in low:
+        return ("it", _LANG_CATEGORY_LABELS["it"])
+    if low in ("pt", "por") or low.startswith("pt-") or "葡萄牙语" in raw or "portuguese" in low:
+        return ("pt", _LANG_CATEGORY_LABELS["pt"])
+
+    return ("other", _LANG_CATEGORY_LABELS["other"])
 
 
 @dataclass
@@ -35,6 +128,22 @@ class HistoryRecord:
     first_queried_at: float = 0.0
     sources: str = ""
     definitions: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def lang_category(self) -> str:
+        return classify_record_language(
+            self.detected_lang,
+            source_text=self.source_text,
+            is_ancient=self.is_ancient,
+        )[0]
+
+    @property
+    def lang_category_label(self) -> str:
+        return classify_record_language(
+            self.detected_lang,
+            source_text=self.source_text,
+            is_ancient=self.is_ancient,
+        )[1]
 
 
 def _norm_key(source_text: str) -> str:
@@ -103,6 +212,11 @@ class HistoryStore:
 
     def _init_schema(self) -> None:
         with closing(self._connect()) as conn:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            except Exception:
+                pass
             with conn:
                 conn.execute(
                     """
@@ -445,12 +559,47 @@ class HistoryStore:
             ).fetchall()
             return [str(r["detected_lang"]) for r in rows]
 
+    def list_language_categories(
+        self,
+        starred_only: bool = False,
+        words_only: bool = False,
+    ) -> list[tuple[str, str, int]]:
+        """Return [(category_id, label, count), ...] for records in the given scope."""
+        clauses: list[str] = []
+        if starred_only:
+            clauses.append("starred = 1")
+        if words_only:
+            clauses.append("is_word = 1")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT source_text, detected_lang, is_ancient FROM query_history {where_sql}"
+
+        counts: dict[str, int] = {}
+        labels: dict[str, str] = {}
+        with closing(self._connect()) as conn:
+            for row in conn.execute(sql).fetchall():
+                cat_id, cat_label = classify_record_language(
+                    str(row["detected_lang"] or ""),
+                    source_text=str(row["source_text"] or ""),
+                    is_ancient=bool(row["is_ancient"]),
+                )
+                counts[cat_id] = counts.get(cat_id, 0) + 1
+                labels[cat_id] = cat_label
+
+        return [
+            (cat_id, labels[cat_id], counts[cat_id])
+            for cat_id in sorted(
+                counts.keys(),
+                key=lambda cid: (-counts[cid], _LANG_CATEGORY_RANK.get(cid, 999)),
+            )
+        ]
+
     def list_records(
         self,
         starred_only: bool = False,
         words_only: bool = False,
         query: str = "",
         lang: str = "",
+        lang_category: str = "",
     ) -> list[HistoryRecord]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -474,12 +623,17 @@ class HistoryStore:
         sql = f"SELECT * FROM query_history {where_sql} ORDER BY timestamp DESC, id DESC"
         with closing(self._connect()) as conn:
             rows = conn.execute(sql, params).fetchall()
-            return [self._row_to_record(r) for r in rows]
+            records = [self._row_to_record(r) for r in rows]
+
+        if lang_category and lang_category != "all":
+            records = [r for r in records if r.lang_category == lang_category]
+        return records
 
     def export_markdown(
         self,
         starred_only: bool = True,
         records: list[HistoryRecord] | None = None,
+        group_by_lang: bool = False,
     ) -> str:
         items = records if records is not None else self.list_records(starred_only=starred_only)
         if records is not None:
@@ -487,7 +641,8 @@ class HistoryStore:
         else:
             title = "# DeskTranslate 生词本" if starred_only else "# DeskTranslate 查词数据库"
         lines = [title, ""]
-        for r in items:
+
+        def _append_item(r: HistoryRecord) -> None:
             star = "★ " if r.starred else ""
             ph = f" `{r.phonetic}`" if r.phonetic else ""
             lang = f" ({r.detected_lang} → {r.target_lang})" if r.detected_lang else ""
@@ -503,7 +658,27 @@ class HistoryStore:
                         pos_tag = f"`{pos}` " if pos else ""
                         src_tag = f" _[{dsrc}]_" if dsrc else ""
                         lines.append(f"  - {pos_tag}{defs}{src_tag}")
-        return "\n".join(lines) + "\n"
+
+        if group_by_lang and items:
+            buckets: dict[str, list[HistoryRecord]] = {}
+            for r in items:
+                buckets.setdefault(r.lang_category, []).append(r)
+            ordered_cats = sorted(
+                buckets.keys(),
+                key=lambda cid: (-len(buckets[cid]), _LANG_CATEGORY_RANK.get(cid, 999)),
+            )
+            for cid in ordered_cats:
+                group_items = buckets[cid]
+                cat_label = _LANG_CATEGORY_LABELS.get(cid, "其他语种")
+                lines.append(f"## {cat_label}（{len(group_items)} 条）")
+                lines.append("")
+                for r in group_items:
+                    _append_item(r)
+                lines.append("")
+        else:
+            for r in items:
+                _append_item(r)
+        return "\n".join(lines).rstrip() + "\n"
 
     def export_csv(
         self,
@@ -517,6 +692,7 @@ class HistoryStore:
         writer.writerow(
             [
                 "原文",
+                "语言分类",
                 "读音/音标",
                 "译文",
                 "词典释义",
@@ -534,6 +710,7 @@ class HistoryStore:
             writer.writerow(
                 [
                     r.source_text,
+                    r.lang_category_label,
                     r.phonetic,
                     r.translated_text,
                     _format_definitions_plain(r.definitions),

@@ -181,7 +181,15 @@ class DeskTranslateApp:
             self._mouse_listener = listener
 
     def _is_cursor_inside_own_ui(self) -> bool:
-        if self.popup.isVisible() and self.popup.isActiveWindow():
+        if (
+            QApplication.activeModalWidget() is not None
+            or QApplication.activePopupWidget() is not None
+        ):
+            return True
+        if self.popup.isVisible() and (
+            self.popup.isActiveWindow()
+            or self.popup.frameGeometry().contains(QCursor.pos())
+        ):
             return True
         if self.quick_pill.isVisible() and (
             self.quick_pill.underMouse()
@@ -310,10 +318,11 @@ class DeskTranslateApp:
         try:
             self._server.start()
         except OSError as exc:
-            print(
-                f"[DeskTranslate] Warning: 无法监听 {self.config.http_host}:{self.config.http_port}: {exc}",
-                file=sys.stderr,
-            )
+            if sys.stderr is not None:
+                print(
+                    f"[DeskTranslate] Warning: 无法监听 {self.config.http_host}:{self.config.http_port}: {exc}",
+                    file=sys.stderr,
+                )
 
     def _setup_signal_handlers(self) -> None:
         signal.signal(signal.SIGINT, lambda *_: self.quit())

@@ -309,6 +309,44 @@ QScrollBar::handle:vertical {
 }
 QScrollBar::handle:vertical:hover { background: #94A3B8; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+QScrollArea#LangChipScroll {
+    background: transparent;
+    border: none;
+}
+QWidget#LangChipContainer {
+    background: transparent;
+}
+QPushButton#LangChip {
+    background-color: #FFFFFF;
+    color: #475569;
+    border: 1px solid #DCE2EC;
+    border-radius: 12px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+}
+QPushButton#LangChip:hover {
+    background-color: #F1F5F9;
+    border-color: #93C5FD;
+    color: #1E293B;
+}
+QPushButton#LangChip[active="true"] {
+    background-color: #2563EB;
+    color: #FFFFFF;
+    border: 1px solid #2563EB;
+    font-weight: 600;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 4px;
+    margin: 0 2px;
+}
+QScrollBar::handle:horizontal {
+    background: #CBD5E1;
+    border-radius: 2px;
+    min-width: 20px;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }
 """
 
 DARK_THEME = """
@@ -589,8 +627,53 @@ QScrollBar:vertical { background: transparent; width: 6px; margin: 2px 0; }
 QScrollBar::handle:vertical { background: #3B445E; border-radius: 3px; min-height: 24px; }
 QScrollBar::handle:vertical:hover { background: #525E82; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+QScrollArea#LangChipScroll {
+    background: transparent;
+    border: none;
+}
+QWidget#LangChipContainer {
+    background: transparent;
+}
+QPushButton#LangChip {
+    background-color: #1E2330;
+    color: #94A3B8;
+    border: 1px solid #30374D;
+    border-radius: 12px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+}
+QPushButton#LangChip:hover {
+    background-color: #282F42;
+    border-color: #60A5FA;
+    color: #F1F5F9;
+}
+QPushButton#LangChip[active="true"] {
+    background-color: #3B82F6;
+    color: #FFFFFF;
+    border: 1px solid #60A5FA;
+    font-weight: 600;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 4px;
+    margin: 0 2px;
+}
+QScrollBar::handle:horizontal {
+    background: #3B445E;
+    border-radius: 2px;
+    min-width: 20px;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }
+"""
+
+_NATIVE_WINDOW_OVERRIDE = """
+QWidget#PopupCard, QWidget#HeaderBar, QWidget#Sidebar, QWidget#FooterBar {
+    border-radius: 0px;
+}
 """
 
 
-def get_theme_qss(theme: str) -> str:
-    return DARK_THEME if theme == "dark" else LIGHT_THEME
+def get_theme_qss(theme: str, native_window: bool = False) -> str:
+    base = DARK_THEME if theme == "dark" else LIGHT_THEME
+    return base + (_NATIVE_WINDOW_OVERRIDE if native_window else "")

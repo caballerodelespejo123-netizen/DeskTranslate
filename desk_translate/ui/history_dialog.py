@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -19,6 +20,7 @@ from PyQt5.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTabBar,
     QTableWidget,
     QTableWidgetItem,
@@ -39,29 +41,32 @@ def _fmt_time(ts: float) -> str:
 
 
 class HistoryPanel(QWidget):
-    """Reusable SQLite query database panel with manual checkboxes, cleanup & multi-format export."""
+    """Reusable SQLite query database panel with language classification, checkboxes, cleanup & export."""
 
     item_selected = pyqtSignal(str)  # emits source_text to re-translate/view
     data_changed = pyqtSignal()      # emitted after star/delete/clear mutations
 
     _COL_CHECK = 0
     _COL_SOURCE = 1
-    _COL_PHONETIC = 2
-    _COL_TRANS = 3
-    _COL_SOURCES = 4
-    _COL_COUNT = 5
-    _COL_TIME = 6
+    _COL_LANG = 2
+    _COL_PHONETIC = 3
+    _COL_TRANS = 4
+    _COL_SOURCES = 5
+    _COL_COUNT = 6
+    _COL_TIME = 7
 
     def __init__(self, store: HistoryStore, parent=None) -> None:
         super().__init__(parent)
         self._store = store
         self._tab_index = 0  # 0=all, 1=words_only, 2=starred_only
+        self._active_lang_category = "all"
         self._records: list[HistoryRecord] = []
         self._updating_table = False
+        self._lang_chips: dict[str, QPushButton] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(7)
 
         # Tabs: All records / Words only / Starred vocabulary
         self._tabs = QTabBar(self)
@@ -71,7 +76,24 @@ class HistoryPanel(QWidget):
         self._tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self._tabs)
 
-        # Search + language filter bar
+        # Horizontal language category pill bar (classifies 生词本 & 查词库 by language)
+        self._lang_scroll = QScrollArea(self)
+        self._lang_scroll.setObjectName("LangChipScroll")
+        self._lang_scroll.setFrameShape(QFrame.NoFrame)
+        self._lang_scroll.setWidgetResizable(True)
+        self._lang_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self._lang_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._lang_scroll.setFixedHeight(38)
+
+        self._lang_chip_container = QWidget(self._lang_scroll)
+        self._lang_chip_container.setObjectName("LangChipContainer")
+        self._lang_chip_layout = QHBoxLayout(self._lang_chip_container)
+        self._lang_chip_layout.setContentsMargins(0, 2, 0, 2)
+        self._lang_chip_layout.setSpacing(6)
+        self._lang_scroll.setWidget(self._lang_chip_container)
+        layout.addWidget(self._lang_scroll)
+
+        # Search + language category dropdown (synced with category pills)
         filter_row = QHBoxLayout()
         filter_row.setSpacing(6)
         self._search = QLineEdit(self)
@@ -80,9 +102,9 @@ class HistoryPanel(QWidget):
         filter_row.addWidget(self._search, 1)
 
         self._lang_combo = QComboBox(self)
-        self._lang_combo.setMinimumWidth(112)
+        self._lang_combo.setMinimumWidth(130)
         self._lang_combo.addItem("全部语言", "all")
-        self._lang_combo.currentIndexChanged.connect(self.refresh)
+        self._lang_combo.currentIndexChanged.connect(self._on_lang_combo_changed)
         filter_row.addWidget(self._lang_combo)
         layout.addLayout(filter_row)
 
@@ -109,9 +131,9 @@ class HistoryPanel(QWidget):
         layout.addLayout(sel_row)
 
         # Checkable multi-column table
-        self._table = QTableWidget(0, 7, self)
+        self._table = QTableWidget(0, 8, self)
         self._table.setHorizontalHeaderLabels(
-            ["选", "词条 / 原文", "读音 / 音标", "译文 / 释义", "来源", "次数", "最近查询"]
+            ["选", "词条 / 原文", "语言", "读音 / 音标", "译文 / 释义", "来源", "次数", "最近查询"]
         )
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -121,16 +143,18 @@ class HistoryPanel(QWidget):
 
         header = self._table.horizontalHeader()
         header.setSectionResizeMode(self._COL_CHECK, QHeaderView.Fixed)
-        self._table.setColumnWidth(self._COL_CHECK, 34)
+        self._table.setColumnWidth(self._COL_CHECK, 30)
         header.setSectionResizeMode(self._COL_SOURCE, QHeaderView.Interactive)
-        self._table.setColumnWidth(self._COL_SOURCE, 102)
+        self._table.setColumnWidth(self._COL_SOURCE, 128)
+        header.setSectionResizeMode(self._COL_LANG, QHeaderView.Fixed)
+        self._table.setColumnWidth(self._COL_LANG, 64)
         header.setSectionResizeMode(self._COL_PHONETIC, QHeaderView.Interactive)
         self._table.setColumnWidth(self._COL_PHONETIC, 90)
         header.setSectionResizeMode(self._COL_TRANS, QHeaderView.Stretch)
         header.setSectionResizeMode(self._COL_SOURCES, QHeaderView.Interactive)
-        self._table.setColumnWidth(self._COL_SOURCES, 104)
+        self._table.setColumnWidth(self._COL_SOURCES, 84)
         header.setSectionResizeMode(self._COL_COUNT, QHeaderView.Fixed)
-        self._table.setColumnWidth(self._COL_COUNT, 42)
+        self._table.setColumnWidth(self._COL_COUNT, 38)
         header.setSectionResizeMode(self._COL_TIME, QHeaderView.Fixed)
         self._table.setColumnWidth(self._COL_TIME, 98)
 
@@ -201,11 +225,38 @@ class HistoryPanel(QWidget):
 
         self.reload_all()
 
-    def set_tab(self, index: int) -> None:
-        if 0 <= index < self._tabs.count():
+    @property
+    def active_lang_category(self) -> str:
+        return self._active_lang_category
+
+    def open_tab(self, index: int, reset_lang: bool = True) -> None:
+        """Switch to a tab and reload language categories & rows in a single pass."""
+        if not (0 <= index < self._tabs.count()):
+            return
+        self._tab_index = index
+        if reset_lang:
+            self._active_lang_category = "all"
+        self._tabs.blockSignals(True)
+        try:
             self._tabs.setCurrentIndex(index)
-            self._tab_index = index
-            self.refresh()
+        finally:
+            self._tabs.blockSignals(False)
+        self.reload_all()
+
+    def set_tab(self, index: int) -> None:
+        self.open_tab(index)
+
+    def set_lang_category(self, category_id: str) -> None:
+        cat = category_id or "all"
+        self._active_lang_category = cat
+        self._lang_combo.blockSignals(True)
+        try:
+            idx = self._lang_combo.findData(cat)
+            self._lang_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self._lang_combo.blockSignals(False)
+        self._sync_chip_active_state()
+        self.refresh()
 
     def set_search_query(self, query: str) -> None:
         self._search.setText(query)
@@ -216,30 +267,84 @@ class HistoryPanel(QWidget):
 
     def _on_tab_changed(self, idx: int) -> None:
         self._tab_index = idx
+        self._active_lang_category = "all"
+        self.reload_all()
+
+    def _on_lang_combo_changed(self) -> None:
+        cat = str(self._lang_combo.currentData() or "all")
+        if cat != self._active_lang_category:
+            self._active_lang_category = cat
+            self._sync_chip_active_state()
         self.refresh()
 
+    def _sync_chip_active_state(self) -> None:
+        for cid, btn in self._lang_chips.items():
+            want = "true" if cid == self._active_lang_category else "false"
+            if btn.property("active") != want:
+                btn.setProperty("active", want)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+                btn.update()
+
     def _reload_languages(self) -> None:
-        current_lang = self._lang_combo.currentData() or "all"
+        starred_only = self._tab_index == 2
+        words_only = self._tab_index == 1
+        categories = self._store.list_language_categories(
+            starred_only=starred_only,
+            words_only=words_only,
+        )
+        total_in_tab = sum(cnt for _, _, cnt in categories)
+        valid_ids = {cid for cid, _, _ in categories}
+        if self._active_lang_category != "all" and self._active_lang_category not in valid_ids:
+            self._active_lang_category = "all"
+
+        # 1. Sync language category dropdown
         self._lang_combo.blockSignals(True)
         try:
             self._lang_combo.clear()
-            self._lang_combo.addItem("全部语言", "all")
-            for lang in self._store.list_languages():
-                self._lang_combo.addItem(lang, lang)
-            idx = self._lang_combo.findData(current_lang)
+            self._lang_combo.addItem(f"全部语言 ({total_in_tab})", "all")
+            for cid, label, cnt in categories:
+                self._lang_combo.addItem(f"{label} ({cnt})", cid)
+            idx = self._lang_combo.findData(self._active_lang_category)
             self._lang_combo.setCurrentIndex(idx if idx >= 0 else 0)
         finally:
             self._lang_combo.blockSignals(False)
 
+        # 2. Rebuild horizontal clickable language category pills cleanly (no ghost overlap)
+        while self._lang_chip_layout.count():
+            item = self._lang_chip_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._lang_chips.clear()
+
+        chip_specs: list[tuple[str, str, str]] = [("all", f"全部 ({total_in_tab})", "查看全部语言")]
+        for cid, label, cnt in categories:
+            short_lbl = label.split(" / ")[0]
+            chip_specs.append((cid, f"{short_lbl} ({cnt})", f"仅显示「{label}」({cnt} 条)"))
+
+        for cid, text, tip in chip_specs:
+            btn = QPushButton(text, self._lang_chip_container)
+            btn.setObjectName("LangChip")
+            btn.setToolTip(tip)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setProperty("active", "true" if cid == self._active_lang_category else "false")
+            btn.clicked.connect(lambda _=False, c=cid: self.set_lang_category(c))
+            self._lang_chip_layout.addWidget(btn)
+            self._lang_chips[cid] = btn
+        self._lang_chip_layout.addStretch(1)
+
     def refresh(self) -> None:
         starred_only = self._tab_index == 2
         words_only = self._tab_index == 1
-        lang = str(self._lang_combo.currentData() or "all")
+        lang_cat = self._active_lang_category or "all"
         self._records = self._store.list_records(
             starred_only=starred_only,
             words_only=words_only,
             query=self._search.text(),
-            lang=lang,
+            lang_category=lang_cat,
         )
 
         self._updating_table = True
@@ -261,6 +366,15 @@ class HistoryPanel(QWidget):
                     f"{rec.source_text} ({rec.detected_lang or 'auto'} → {rec.target_lang or 'auto'})"
                 )
                 self._table.setItem(row, self._COL_SOURCE, src_item)
+
+                lang_short = rec.lang_category_label.split(" / ")[0]
+                lang_item = QTableWidgetItem(lang_short)
+                lang_item.setTextAlignment(Qt.AlignCenter)
+                lang_item.setToolTip(
+                    f"语言分类：{rec.lang_category_label}"
+                    + (f" ({rec.detected_lang})" if rec.detected_lang else "")
+                )
+                self._table.setItem(row, self._COL_LANG, lang_item)
 
                 ph_item = QTableWidgetItem(rec.phonetic)
                 ph_item.setToolTip(rec.phonetic)
@@ -406,13 +520,13 @@ class HistoryPanel(QWidget):
         if checked:
             target_star = any(not r.starred for r in checked)
             self._store.set_starred_many([r.source_text for r in checked], target_star)
-            self.refresh()
+            self.reload_all()
             self.data_changed.emit()
             return
         rec = self._current_record()
         if rec:
             self._store.toggle_star(rec.source_text)
-            self.refresh()
+            self.reload_all()
             self.data_changed.emit()
 
     def delete_checked_records(self, confirm: bool = True) -> int:
@@ -515,6 +629,7 @@ class HistoryPanel(QWidget):
             self._export_menu.addSeparator()
 
         for fmt, label in (
+            ("md_grouped", f"按语言分类导出当前列表 ({view_count} 项) → Markdown (.md)"),
             ("md", f"导出当前列表 ({view_count} 项) → Markdown (.md)"),
             ("csv", f"导出当前列表 ({view_count} 项) → CSV 表格 (.csv)"),
             ("json", f"导出当前列表 ({view_count} 项) → JSON (.json)"),
@@ -540,7 +655,9 @@ class HistoryPanel(QWidget):
             return self._store.get_stats()["total"]
 
         items = self.checked_records() if checked_only else list(self._records)
-        if fmt == "md":
+        if fmt == "md_grouped":
+            content = self._store.export_markdown(records=items, group_by_lang=True)
+        elif fmt == "md":
             content = self._store.export_markdown(records=items)
         elif fmt == "csv":
             content = self._store.export_csv(records=items)
@@ -555,6 +672,7 @@ class HistoryPanel(QWidget):
 
     def _prompt_export(self, fmt: str, checked_only: bool) -> None:
         meta = {
+            "md_grouped": ("desk_translate_vocab_by_lang.md", "按语言分类导出 Markdown", "Markdown (*.md);;All Files (*)"),
             "md": ("desk_translate_words.md", "导出为 Markdown", "Markdown (*.md);;All Files (*)"),
             "csv": ("desk_translate_words.csv", "导出为 CSV 表格", "CSV Files (*.csv);;All Files (*)"),
             "json": ("desk_translate_words.json", "导出为 JSON", "JSON Files (*.json);;All Files (*)"),
@@ -579,7 +697,7 @@ class HistoryDialog(QDialog):
     def __init__(self, store: HistoryStore, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("DeskTranslate 查词数据库与生词本")
-        self.resize(760, 540)
+        self.resize(820, 560)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
 
@@ -594,6 +712,12 @@ class HistoryDialog(QDialog):
     def _on_panel_open(self, source_text: str) -> None:
         self.item_selected.emit(source_text)
         self.accept()
+
+    def set_tab(self, index: int) -> None:
+        self._panel.set_tab(index)
+
+    def set_lang_category(self, category_id: str) -> None:
+        self._panel.set_lang_category(category_id)
 
     def select_all(self) -> None:
         self._panel.select_all()

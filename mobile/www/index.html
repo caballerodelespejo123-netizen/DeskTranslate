@@ -92,6 +92,8 @@
           <button type="button" class="db-tab" data-tab="starred">★ 生词本</button>
         </div>
 
+        <div id="db-lang-chips" class="lang-chips" role="tablist" aria-label="按语言分类"></div>
+
         <div class="db-filters">
           <input id="db-search" type="search" class="search-input" placeholder="搜索原文、译文、拼音/音标、释义或来源..." />
           <select id="db-lang-filter" class="compact-select">
@@ -149,11 +151,12 @@
           </div>
         </div>
         <div class="card settings-card">
-          <h3>关于 DeskTranslate Mobile v1.4.2</h3>
+          <h3>关于 DeskTranslate Mobile v1.4.3</h3>
           <p class="settings-desc">
             • 汉字拼音（含多音字辨析与异体字）与《现代汉语规范词典》/ 中英文维基词典释义<br />
             • 全语种词典释义自动标注来源并支持外链核验<br />
-            • 本地持久化查词数据库（IndexedDB），支持手动勾选清理与 Markdown / CSV / JSON 导出
+            • 生词本与查词库支持按语言类型分类筛选（英语 / 中文 / 日语 / 韩语 / 德语 / 法语 / 古文字等）<br />
+            • 本地持久化查词数据库（IndexedDB），支持手动勾选清理与按语言分组导出 Markdown / CSV / JSON
           </p>
         </div>
       </section>

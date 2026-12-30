@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable
 
 from ..config import AppConfig
 from .base import (
@@ -54,6 +55,37 @@ _TTS_SUPPORTED_LANGS = {
     "qu": "es",
     "nah": "es",
 }
+
+
+class _DaemonCall:
+    """Lightweight daemon-thread async call that never leaks non-daemon ThreadPoolExecutor workers."""
+
+    def __init__(self, fn: Callable[..., Any], *args: Any) -> None:
+        self._done = threading.Event()
+        self._value: Any = None
+        self._error: Exception | None = None
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(fn, args),
+            daemon=True,
+            name="DeskTranslateLookup",
+        )
+        self._thread.start()
+
+    def _run(self, fn: Callable[..., Any], args: tuple[Any, ...]) -> None:
+        try:
+            self._value = fn(*args)
+        except Exception as exc:
+            self._error = exc
+        finally:
+            self._done.set()
+
+    def wait(self, timeout: float | None = None, raise_error: bool = False) -> Any:
+        if not self._done.wait(timeout):
+            return None
+        if raise_error and self._error is not None:
+            raise self._error
+        return self._value
 
 
 def _append_unique_entries(
@@ -198,56 +230,51 @@ class TranslationManager:
             effective_source_for_provider = "auto"
 
         try:
-            pool = ThreadPoolExecutor(max_workers=5)
-            try:
-                trans_future = pool.submit(
-                    provider.translate,
-                    cleaned,
-                    effective_source_for_provider,
-                    effective_target,
-                    timeout,
-                )
-                youdao_future = (
-                    pool.submit(self._youdao_dict.lookup, cleaned, lang_hint, min(timeout, 4))
-                    if want_youdao
-                    else None
-                )
-                en_dict_future = (
-                    pool.submit(self._dictionary.lookup, cleaned, min(timeout, 4))
-                    if want_en_dict
-                    else None
-                )
-                zh_wikt_future = (
-                    pool.submit(self._wiktionary.lookup_zh, cleaned, lang_hint, min(timeout, 4))
-                    if want_zh_wiktionary
-                    else None
-                )
-                wikt_future = (
-                    pool.submit(self._wiktionary.lookup, cleaned, lang_hint, min(timeout, 4))
-                    if want_wiktionary
-                    else None
-                )
+            trans_call = _DaemonCall(
+                provider.translate,
+                cleaned,
+                effective_source_for_provider,
+                effective_target,
+                timeout,
+            )
+            youdao_call = (
+                _DaemonCall(self._youdao_dict.lookup, cleaned, lang_hint, min(timeout, 4))
+                if want_youdao
+                else None
+            )
+            en_dict_call = (
+                _DaemonCall(self._dictionary.lookup, cleaned, min(timeout, 4))
+                if want_en_dict
+                else None
+            )
+            zh_wikt_call = (
+                _DaemonCall(self._wiktionary.lookup_zh, cleaned, lang_hint, min(timeout, 4))
+                if want_zh_wiktionary
+                else None
+            )
+            wikt_call = (
+                _DaemonCall(self._wiktionary.lookup, cleaned, lang_hint, min(timeout, 4))
+                if want_wiktionary
+                else None
+            )
 
-                result = trans_future.result()
+            result = trans_call.wait(timeout=max(timeout + 2, 6), raise_error=True)
+            if result is None:
+                raise TimeoutError("翻译请求超时")
 
-                # Bound enrichment wait so slow/blocked dictionary hosts never stall translation display
-                enrich_deadline = time.monotonic() + 3.5
+            # Bound enrichment wait so slow/blocked dictionary hosts never stall translation display
+            enrich_deadline = time.monotonic() + 3.2
 
-                def _safe_wait(fut):
-                    if fut is None:
-                        return None
-                    rem = max(0.15, enrich_deadline - time.monotonic())
-                    try:
-                        return fut.result(timeout=rem)
-                    except Exception:
-                        return None
+            def _safe_wait(call: _DaemonCall | None):
+                if call is None:
+                    return None
+                rem = max(0.0, enrich_deadline - time.monotonic())
+                return call.wait(timeout=rem, raise_error=False)
 
-                yd = _safe_wait(youdao_future)
-                enrichment = _safe_wait(en_dict_future)
-                zh_wikt = _safe_wait(zh_wikt_future)
-                wikt = _safe_wait(wikt_future)
-            finally:
-                pool.shutdown(wait=False, cancel_futures=True)
+            yd = _safe_wait(youdao_call)
+            enrichment = _safe_wait(en_dict_call)
+            zh_wikt = _safe_wait(zh_wikt_call)
+            wikt = _safe_wait(wikt_call)
 
             # Collect provider's own dictionary entries (e.g. Google 词典 or LLM)
             provider_entries = list(result.word_entries)
